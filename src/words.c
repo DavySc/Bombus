@@ -1,18 +1,27 @@
 #include <string.h>
 #include "bm.h"
 
-#define W(w, r) #w,
+#define W(w, r, p) #w,
 static const char *const names[] = { WORDS };
 #undef W
 #define R 1
 #define N 0
 #define D 2
-#define W(w, r) r,
+#define X 3
+#define W(w, r, p) r,
 static const unsigned char reserved[] = { WORDS };
 #undef W
+#define P 1
+#define _ 0
+#define W(w, r, p) p,
+static const unsigned char reserved_pg[] = { WORDS };   /* PostgreSQL */
+#undef W
+#undef P
+#undef _
 #undef R
 #undef N
 #undef D
+#undef X
 
 static int lower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 
@@ -33,5 +42,13 @@ int bm_word(const char *s, size_t n)
 	return 0;
 }
 
+/* the word k is one of the dialect's (opts & BM_OPT_DIALECT): X words are PostgreSQL's only */
+int bm_known_in(int k, unsigned dialect) { return k > 0 && k < K_COUNT && (reserved[k - 1] != 3 || dialect == BM_OPT_PG); }
 int bm_reserved(int k) { return k > 0 && k < K_COUNT && reserved[k - 1] == 1; }
-int bm_reserved_in(int k, unsigned dialect) { return k > 0 && k < K_COUNT && (reserved[k - 1] == 1 || (dialect && reserved[k - 1] == 2)); }
+/* T-SQL: R; Db2: R and D; PostgreSQL: its own column */
+int bm_reserved_in(int k, unsigned dialect)
+{
+	if (k <= 0 || k >= K_COUNT) return 0;
+	if (dialect == BM_OPT_PG) return reserved_pg[k - 1];
+	return reserved[k - 1] == 1 || (dialect && reserved[k - 1] == 2);
+}

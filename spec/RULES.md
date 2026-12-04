@@ -153,6 +153,15 @@ The formatter also keeps:
 A text the formatter cannot verify (tokens, tree, a second run, the checker on its output) is kept as
 written with a `format` finding naming the failed check.
 
+## V. SQL Server versions
+
+T-SQL newer than the oldest SQL Server version in Microsoft's mainstream support is a `version`
+lint finding (information), with an older form where one exists (`||`: `+` or `concat()`). The
+oldest version follows the calendar: SQL Server 2022 until 2028-01-11, then 2025. It covers
+built-in functions (not one after a dot: a user function), types, `||`, `current_date`,
+`substring` without a length, `is [not] distinct from`, the `window` clause and
+`ignore nulls`/`respect nulls`, also in a statement kept as written. Not in a dialect.
+
 ## D. Dialects (Db2 for i, PostgreSQL)
 
 `--dialect db2` and `--dialect pg`: the T-SQL style wherever the dialects agree. In a dialect:
@@ -179,4 +188,43 @@ written with a `format` finding naming the failed check.
   rules above; statements the grammar does not read (`get diagnostics`, `prepare`, `execute
   immediate`, ...) are generic.
 
-PostgreSQL (`$$` bodies, PL/pgSQL) is not read yet: `--dialect pg` reads like `db2` for now.
+PostgreSQL (`--dialect pg`):
+
+- A body in dollar quotes (`$$ ... $$`, `$tag$ ... $tag$`) after `as` or `do` is read as code when
+  the statement names no `language` but `sql` or `plpgsql`. A body in another language, and a body
+  in which a token (a quote, a bracketed comment) would cross its closing tag, is a string, kept as
+  written. A `--` comment ends at the closing tag, as in PostgreSQL.
+- The body is a block whose statements are at the column of the line that opens it (the `as $$` or
+  `do $$` line). A body over more lines ends with its closing tag at the start of a line, at that
+  column; what follows the tag (`language plpgsql`, `;`) stays on its line. A body on one line
+  stays on it.
+- Each clause of a routine header before the body (`returns`, `language`, `security definer`, ...)
+  starts a line under `create`; `as` may end the last header line or start a line of its own (the
+  author's choice). Clauses after the body do not start a line. The option words are keywords;
+  names and values among them (`set search_path = public, MySchema`, `support MyFn`) keep their
+  case. A word after the body that starts no clause (a statement after a missing `;`) is an
+  error: the statement is kept as written.
+- A SQL-standard body: `return x` stays on its line; `begin atomic` opens a block (its statements
+  at the `begin` + 4, `end` under `begin`).
+- `declare` opens the declarations: each at the `declare` + 4; `begin` under `declare`.
+- `exception` under its `begin`; each `when ... then` at the `exception` + 4, its statements at the
+  `when` + 4. `others` is a keyword.
+- `elsif` as `elseif`. `loop` opens a block as `do` does: after a `for`, `foreach` or `while` whose
+  condition or query spans lines, `loop` starts a line under its opener. `end loop` takes any label
+  word (`end loop outer;`), as `exit` and `continue` do.
+- A label `<<l>>` is written without gaps and starts its own line, before its loop or block. A
+  shift (`1 << 2 >> 1`) keeps its gaps.
+- `:=` is a `set`, `raise` and `assert` a `throw`, `execute` an `exec`, `perform` a query, `exit` a
+  `break`, for the rules above. `begin;` and `begin transaction|work|isolation` start a
+  transaction; elsewhere in a body `begin` opens a block.
+- No gap before `[` (`a[1]`, `int[]`), except after a comma or an operator (`= array[1, 2]`), none
+  after `[` or before `]`, none around `:` in a slice (`a[1:2]`), `..` (`1..10`), `::` and `%`
+  in a type's `%type`/`%rowtype` (`a % type` in an expression keeps its gaps).
+- PostgreSQL's built-in types (`integer`, `boolean`, `record`, `jsonb`, `timestamptz`, `uuid`, ...)
+  are lower case, as SQL Server's are.
+- With `-t` an upper-case `[NAME]` is a template parameter; without it `[` is a subscript. A
+  template may open a body that another template closes: an unclosed tag after `as` or `do` opens
+  a body, and a tag at the start of a template, after a `;` or after `end [label]` ends a body
+  another template opened, with the clauses after it. An unclosed tag elsewhere is an unclosed
+  string: the rest of the template is kept as written. A template may start with `exception`,
+  `elsif` or `else`, whose block is in another template.

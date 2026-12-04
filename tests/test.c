@@ -8,7 +8,7 @@
 static int failures;
 #define CHECK(c, ...) do { if (!(c)) { failures++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
-#define W(w, r) #w,
+#define W(w, r, p) #w,
 static const char *const words[] = { WORDS };
 #undef W
 
@@ -566,6 +566,200 @@ static void test_dialects(void)
 	checks(BM_OPT_DB2, "if a = 1\nand b = 2 then\n    set x = 1;\nend if;\n", "2:break", "then after a condition over more lines");
 }
 
+/* the kinds of sql's tokens, one letter each: w word, s string, q quoted name,
+   p template parameter, < a dollar quote that opens a body, > one that closes it, . other */
+static const char *token_kinds(unsigned opts, const char *sql)
+{
+	static char out[256];
+	Bm m;
+	size_t n = 0;
+	bm_open(&m, sql, strlen(sql), NULL, opts);
+	for (size_t i = 0; i < m.nt && n + 1 < sizeof out; i++) {
+		int k = m.t[i].kind;
+		out[n++] = k == T_WORD ? 'w' : k == T_STRING ? 's' : k == T_QNAME ? 'q' : k == T_PARAM ? 'p' : k == T_DOLLAR ? (m.t[i].kw == 1 ? '<' : '>') : '.';
+	}
+	out[n] = 0;
+	bm_close(&m);
+	return out;
+}
+
+/* PostgreSQL (BM_OPT_PG): the T-SQL style read in PL/pgSQL */
+static void test_postgresql(void)
+{
+	/* a body after AS or DO is code; a body in another language, or one a token
+	   would cross, is a string */
+	static const struct { const char *sql; unsigned opts; const char *kinds; } lexed[] = {
+		{ "do $$ begin null; end; $$;", 0, "w<ww.w.>." },
+		{ "create function f() returns int as $f$ select 1 $f$ language sql;", 0, "www..www<w.>ww." },
+		{ "create function f() returns int as $f$ return 1 $f$ language plpython3u;", 0, "www..wwwsww." },
+		{ "select $a$it's$a$, $$x$$;", 0, "ws.s." },
+		{ "do $$ select 'x$$' $$;", 0, "ws." },   /* the quote would cross the closing $$: a string, then an unclosed one */
+		{ "do $$ select 1 -- $$\n;", 0, "w<w..>." },   /* a comment ends at the closing $$ */
+		{ "select a[1], [X] from t;", 0, "ww.....w.ww." },
+		{ "select a[1], [X] from t;", BM_OPT_TEMPLATE, "ww....pww." },
+		{ "create function f() returns int as $$\nbegin\n", BM_OPT_TEMPLATE, "www..www<w" },
+		{ "return 1;\nend;\n$$ language plpgsql;", BM_OPT_TEMPLATE, "w..w.>ww." },
+		/* a template: a tag where no body starts or ends is an unclosed string, not code */
+		{ "v := $q$\nselect MyCol\n", BM_OPT_TEMPLATE, "w.." },   /* an unclosed string: an error token */
+		{ "execute $q$ select a", BM_OPT_TEMPLATE, "w." },
+		/* a template that ends one body and opens the next */
+		{ "end;\n$$ language plpgsql;\ncreate function g() returns int as $$\nbegin\n", BM_OPT_TEMPLATE, "w.>ww.www..www<w" },
+		/* a parameter named language is no LANGUAGE clause */
+		{ "create function f(language text) returns int as $$ begin return 1; end; $$ language plpgsql;", 0, "www.ww.www<ww..w.>ww." },
+		{ "do $$ begin /* $$ */ end; $$;", 0, "ws.w.." },   /* as PostgreSQL: the string ends at the first $$ */
+		{ "select E'\\'', x=-1, a@-b;", 0, "ws.w....w.w." },
+	};
+	for (size_t i = 0; i < sizeof lexed / sizeof *lexed; i++) {
+		const char *got = token_kinds(BM_OPT_PG | lexed[i].opts, lexed[i].sql);
+		CHECK(!strcmp(got, lexed[i].kinds), "%s: tokens [%s], expected [%s]", lexed[i].sql, got, lexed[i].kinds);
+	}
+	/* T-SQL and Db2: [x] is a quoted name */
+	CHECK(!strcmp(token_kinds(0, "select [x] from t"), "wqww"), "T-SQL [x]: %s", token_kinds(0, "select [x] from t"));
+	CHECK(!strcmp(token_kinds(BM_OPT_DB2, "select [x] from t"), "wqww"), "Db2 [x]: %s", token_kinds(BM_OPT_DB2, "select [x] from t"));
+	const char *messy =
+		"CREATE OR REPLACE FUNCTION f(a INT, b TEXT DEFAULT 'x')\n"
+		"RETURNS INT LANGUAGE plpgsql\n"
+		"AS $$\n"
+		"DECLARE\n"
+		"x INT := 0;\n"
+		"r RECORD;\n"
+		"c t.col % TYPE;\n"
+		"BEGIN\n"
+		"<< outer >>\n"
+		"FOR r IN SELECT id FROM t WHERE id > a LOOP\n"
+		"x := x + r.id;\n"
+		"EXIT outer WHEN x > 100;\n"
+		"END LOOP outer;\n"
+		"IF a = 1 THEN\n"
+		"x := 1;\n"
+		"ELSIF a = 2 THEN\n"
+		"x := 2;\n"
+		"ELSE\n"
+		"x := 3;\n"
+		"END IF;\n"
+		"FOR i IN 1 .. 10 LOOP\n"
+		"x := x + b [i];\n"
+		"END LOOP;\n"
+		"RAISE NOTICE 'x is %', x::TEXT;\n"
+		"RETURN x;\n"
+		"EXCEPTION\n"
+		"WHEN unique_violation THEN\n"
+		"RETURN -1;\n"
+		"WHEN OTHERS THEN\n"
+		"RAISE;\n"
+		"END;\n"
+		"$$;\n";
+	const char *tidy =
+		"create or replace function f(a int, b text default 'x')\n"
+		"returns int\n"
+		"language plpgsql\n"
+		"as $$\n"
+		"declare\n"
+		"    x int := 0;\n"
+		"    r record;\n"
+		"    c t.col%type;\n"
+		"begin\n"
+		"    <<outer>>\n"
+		"    for r in select id from t where id > a loop\n"
+		"        x := x + r.id;\n"
+		"        exit outer when x > 100;\n"
+		"    end loop outer;\n"
+		"    if a = 1 then\n"
+		"        x := 1;\n"
+		"    elsif a = 2 then\n"
+		"        x := 2;\n"
+		"    else\n"
+		"        x := 3;\n"
+		"    end if;\n"
+		"    for i in 1..10 loop\n"
+		"        x := x + b[i];\n"
+		"    end loop;\n"
+		"    raise notice 'x is %', x::text;\n"
+		"    return x;\n"
+		"exception\n"
+		"    when unique_violation then\n"
+		"        return -1;\n"
+		"    when others then\n"
+		"        raise;\n"
+		"end;\n"
+		"$$;\n";
+	formats(BM_OPT_PG, messy, tidy, "a PL/pgSQL function");
+	formats(BM_OPT_PG, tidy, tidy, "a PL/pgSQL function in style");
+	formats(BM_OPT_PG,
+		"DO $$\n"
+		"BEGIN\n"
+		"INSERT INTO t (a, b) VALUES (1, 2) ON CONFLICT (a) DO UPDATE SET b = excluded.b RETURNING a INTO x;\n"
+		"SELECT a[1:2], cast(b AS CHARACTER VARYING(10)) FROM t ORDER BY a LIMIT 10 OFFSET 5 FOR UPDATE;\n"
+		"FOREACH c IN ARRAY ARRAY[1, 2] LOOP\n"
+		"PERFORM g(c);\n"
+		"END LOOP;\n"
+		"END;\n"
+		"$$;\n",
+		"do $$\n"
+		"begin\n"
+		"    insert into t (a, b) values (1, 2) on conflict (a) do update set b = excluded.b returning a into x;\n"
+		"    select a[1:2], cast(b as character varying(10)) from t order by a limit 10 offset 5 for update;\n"
+		"    foreach c in array array[1, 2] loop\n"
+		"        perform g(c);\n"
+		"    end loop;\n"
+		"end;\n"
+		"$$;\n",
+		"a do block: upsert, slices, casts, foreach");
+	/* a body on one line stays on it; one over more lines ends with $$ on a line */
+	formats(BM_OPT_PG,
+		"create function g() returns text as $f$ select 'a' $f$ language sql;\n"
+		"create function h() returns int as 'return 1' language plpython3u;\n"
+		"create function k() returns int as $$ begin\nreturn 1; end; $$ language plpgsql;\n",
+		"create function g()\nreturns text as $f$ select 'a' $f$ language sql;\n"
+		"create function h()\nreturns int as 'return 1' language plpython3u;\n"
+		"create function k()\nreturns int as $$ begin\n    return 1; end;\n$$ language plpgsql;\n",
+		"routine bodies on one line and over more");
+	/* templates: a body opened in one template and closed in another */
+	formats(BM_OPT_PG | BM_OPT_TEMPLATE, "CREATE FUNCTION f() RETURNS INT AS $$\nBEGIN\n",
+		"create function f()\nreturns int as $$\nbegin\n", "a template that opens a body");
+	formats(BM_OPT_PG | BM_OPT_TEMPLATE, "RETURN [X];\nEND;\n$$ LANGUAGE plpgsql;\n",
+		"return [X];\nend;\n$$ language plpgsql;\n", "a template that closes a body");
+	formats(BM_OPT_PG | BM_OPT_TEMPLATE, "EXCEPTION\nWHEN OTHERS THEN\nRETURN 0;\n",
+		"exception\n    when others then\n        return 0;\n", "a template with the exception part of a block");
+	static const char *const pg[] = {
+		"begin;\nselect 1;\ncommit;\n",
+		"select a::numeric(10, 2), b::text[] from t;\n",
+		"select interval '1 day', date '2024-01-31' from t;\n",
+		"select a from unnest(b) with ordinality as u (a, n);\n",
+		"do $$\nbegin\n    execute format('drop table %I', t) using a;\nend;\n$$;\n",
+		"do $$\n#variable_conflict use_column\nbegin\n    assert x > 0, 'x';\nend;\n$$;\n",
+		"do $$\nbegin\n    loop\n        exit when x > 1;\n    end loop;\nend;\n$$;\n",
+	};
+	for (size_t i = 0; i < sizeof pg / sizeof *pg; i++) parses(BM_OPT_PG, pg[i], 0, pg[i]);
+	parses(BM_OPT_PG, "do $$\nbegin\n    x := 1;\n    end if;\nend;\n$$;\n", 1, "an end if with no if open");
+	/* option words are keywords; names and values among them keep their case */
+	formats(BM_OPT_PG,
+		"CREATE FUNCTION g() RETURNS INT SECURITY DEFINER SET search_path = public, MySchema SUPPORT MyFn CALLED ON NULL INPUT AS $$ select 1 $$ LANGUAGE sql;\n",
+		"create function g()\nreturns int\nsecurity definer\nset search_path = public, MySchema\nsupport MyFn\ncalled on null input as $$ select 1 $$ language sql;\n",
+		"routine options");
+	formats(BM_OPT_PG, "create function g() returns null on null input language sql as $$ select 1 $$;\n",
+		"create function g()\nreturns null on null input\nlanguage sql as $$ select 1 $$;\n", "returns null on null input");
+	/* a statement after a body with no `;` between: an error, kept as written */
+	parses(BM_OPT_PG, "create function g() returns int as $$ select 1 $$ language sql\nselect MyCol from T;\n", 1, "a missing ; after a routine");
+	formats(BM_OPT_PG | BM_OPT_TEMPLATE, "RETURN 1;\nEND;\n$$ LANGUAGE plpgsql\nSELECT MyCol FROM T;\n",
+		"return 1;\nend;\n$$ language plpgsql\nselect MyCol from T;\n", "a template closer: only option words after it");
+	/* SQL-standard bodies */
+	formats(BM_OPT_PG,
+		"CREATE FUNCTION f(a INT) RETURNS INT LANGUAGE sql IMMUTABLE RETURN a + 1;\n"
+		"CREATE FUNCTION g() RETURNS INT LANGUAGE sql\nBEGIN ATOMIC\nSELECT 1;\nSELECT 2;\nEND;\n",
+		"create function f(a int)\nreturns int\nlanguage sql\nimmutable return a + 1;\n"
+		"create function g()\nreturns int\nlanguage sql\nbegin atomic\n    select 1;\n    select 2;\nend;\n",
+		"return and begin atomic bodies");
+	/* shifts and modulo keep their gaps; a one-line if or loop stays on its line */
+	formats(BM_OPT_PG, "select 1 << 2 >> 1, a % type from t;\n", "select 1 << 2 >> 1, a % type from t;\n", "shifts, modulo");
+	formats(BM_OPT_PG, "do $$\nbegin\n    if a then x := 1; end if;\n    while x < 10 loop null; end loop;\nend;\n$$;\n",
+		"do $$\nbegin\n    if a then x := 1; end if;\n    while x < 10 loop null; end loop;\nend;\n$$;\n", "one-line if and loop");
+	/* in T-SQL, type::method stays a call */
+	parses(0, "select geography::Point(1, 2, 4326)\n", 0, "a T-SQL type::method call");
+	checks(BM_OPT_PG, "do $$\nbegin\n    while a = 1\n    and b = 2 loop\n        null;\n    end loop;\nend;\n$$;\n",
+		"4:break", "loop after a condition over more lines");
+}
+
 /* the SQL Server version: the oldest in mainstream support, and T-SQL newer than it */
 static void test_versions(void)
 {
@@ -613,6 +807,7 @@ int main(void)
 	test_fallback();
 	test_editor();
 	test_dialects();
+	test_postgresql();
 	test_versions();
 	if (failures) { printf("%d failed\n", failures); return 1; }
 	printf("all tests pass\n");

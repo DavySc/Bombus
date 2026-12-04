@@ -6,8 +6,10 @@ line tool and a VS Code extension. The style it enforces is written down in `spe
     bombus [-t] [--dialect D] [-w | --check] [--lint] [-q] [--name NAME] [--range A:Z] [FILE... | -]
 
 It formats FILE (or stdin) to stdout; `-w` writes each FILE back, `--check` only reports. Findings
-go to stderr as `FILE:LINE:COLUMN: RULE: MESSAGE; fix: WHAT TO DO`. `--lint` adds the lint findings.
-A text with Markdown fence lines has only its SQL blocks formatted. `--range A:Z` formats only the
+go to stderr as `FILE:LINE:COLUMN: RULE: MESSAGE; fix: WHAT TO DO`. `--lint` adds the lint findings,
+among them `version`: T-SQL newer than the oldest SQL Server version in Microsoft's mainstream
+support (spec/RULES.md, V). A text with Markdown fence lines has only its SQL blocks formatted.
+`--range A:Z` formats only the
 tokens that start in bytes [A, Z) (an editor's selection). `-t`: the text is a code-generator
 template (`[PARAM]` placeholders, pieces of statements). `--dialect db2` or `--dialect pg`: the same
 style, read as Db2 for i SQL PL or PostgreSQL. Exit status: 1 when a statement was kept as written

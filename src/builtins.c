@@ -1,4 +1,4 @@
-/* Built-in function and type names of SQL Server, lowercase and sorted by
+/* Built-in function and type names of SQL Server (and PostgreSQL's types), lowercase and sorted by
    byte: the names the checker wants lowercase when the parser gave a word the
    role of a function or a type (user functions and types keep their case). */
 #include <string.h>
@@ -46,6 +46,13 @@ static const char *const types[] = {
 	"uniqueidentifier", "varbinary", "varchar", "varying", "vector", "xml",
 };
 
+/* PostgreSQL's types beyond SQL Server's */
+static const char *const pg_types[] = {
+	"bigserial", "bool", "boolean", "bytea", "character", "cidr", "float4", "float8", "inet", "int2", "int4",
+	"int8", "integer", "interval", "jsonb", "macaddr", "oid", "record", "regclass", "serial", "smallserial",
+	"timestamptz", "timetz", "trigger", "tsquery", "tsvector", "uuid", "varbit", "void",
+};
+
 static int lower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 
 static int find(const char *const *list, size_t count, const char *s, size_t n)
@@ -67,11 +74,16 @@ static int find(const char *const *list, size_t count, const char *s, size_t n)
 
 int bm_builtin_function(const char *s, size_t n) { return find(functions, sizeof functions / sizeof *functions, s, n); }
 int bm_builtin_type(const char *s, size_t n) { return find(types, sizeof types / sizeof *types, s, n); }
+int bm_builtin_type_in(const char *s, size_t n, unsigned dialect)
+{
+	return bm_builtin_type(s, n) || (dialect == BM_OPT_PG && find(pg_types, sizeof pg_types / sizeof *pg_types, s, n));
+}
 
 /* for the tests: the lists are sorted */
 int bm_builtins_sorted(void)
 {
 	for (size_t i = 1; i < sizeof functions / sizeof *functions; i++) if (strcmp(functions[i - 1], functions[i]) >= 0) return 0;
 	for (size_t i = 1; i < sizeof types / sizeof *types; i++) if (strcmp(types[i - 1], types[i]) >= 0) return 0;
+	for (size_t i = 1; i < sizeof pg_types / sizeof *pg_types; i++) if (strcmp(pg_types[i - 1], pg_types[i]) >= 0) return 0;
 	return 1;
 }

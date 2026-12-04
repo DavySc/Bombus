@@ -81,18 +81,26 @@ int bm_facts(Bm *m, Facts *c)
 			break;
 		case N_BLOCK: case N_TRY: case N_CATCH: {
 			/* the opener: BEGIN [TRY|CATCH] (Db2, PostgreSQL: also THEN, DO, LOOP,
-			   REPEAT); the closer: the last END (a THEN or DO block has none: its
-			   END IF belongs to the if) */
+			   REPEAT); the closer: the last END (the body of an if or a loop has
+			   none: its END IF, END WHILE, END LOOP belongs to the if or the loop) */
 			size_t o = n->a;
 			while (o < n->z && is_comment_kind(m->t[o].kind)) o++;
+			if (proc && o < n->z && m->t[o].kind == T_DOLLAR) {   /* PostgreSQL: a body's $$ .. $$ */
+				c->tf[o] |= TF_OPENER;
+				size_t e = n->z;
+				while (e > o + 1 && is_comment_kind(m->t[e - 1].kind)) e--;
+				if (e > o + 1 && m->t[e - 1].kind == T_DOLLAR) c->tf[e - 1] |= TF_CLOSER;
+				break;
+			}
 			int ow = o < n->z ? tkw(m, o) : 0;
 			if (ow == K_begin) {
 				size_t o2 = o + 1;
 				while (o2 < n->z && is_comment_kind(m->t[o2].kind)) o2++;
 				if (o2 < n->z && (tkw(m, o2) == K_try || tkw(m, o2) == K_catch)) o = o2;
 				c->tf[o] |= TF_OPENER;
-			} else if (proc && (ow == K_then || ow == K_do || ow == K_loop || ow == K_repeat)) c->tf[o] |= TF_OPENER;
-			if (proc && (ow == K_then || ow == K_do)) break;
+			} else if (proc && (ow == K_then || ow == K_do || ow == K_loop || ow == K_repeat || ow == K_exception)) c->tf[o] |= TF_OPENER;
+			if (proc && (ow == K_then || ow == K_do || ow == K_exception
+			             || (ow == K_loop && c->parent[i] != UINT32_MAX && m->n[c->parent[i]].kind == N_WHILE))) break;
 			for (size_t e = n->z; e-- > n->a; ) {
 				int w = tkw(m, e), k2 = m->t[e].kind;
 				if (w == K_end) { c->tf[e] |= TF_CLOSER; break; }

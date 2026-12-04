@@ -382,14 +382,26 @@ void bm_break_rules(Bm *m, const Layout *l, BmVerdict v, void *ctx)
 			break;
 		}
 		case N_BLOCK:   /* Db2: a repeat over more lines: its until starts a line, as its end repeat does */
+			if ((m->opts & BM_OPT_DIALECT) && m->t[kw].kind == T_DOLLAR && spans_lines(&b, i)) {   /* PostgreSQL: a body */
+				for (size_t t = kw + 1; t < m->n[i].z; t++) if ((f->tf[t] & TF_CLOSER) && m->t[t].kind == T_DOLLAR) need_line(&b, t, "the closing $$ of a body over more lines: starts a line");
+			}
 			if ((m->opts & BM_OPT_DIALECT) && tkw(m, first_sig(m, i)) == K_repeat && spans_lines(&b, i)) {
 				size_t after = first_sig(m, i) + 1;
 				CHILDREN(ch, i) if (bm_is_stmt(m->n[ch].kind)) after = m->n[ch].z;
 				for (size_t t = after; t < m->n[i].z; t++) if (tkw(m, t) == K_until) { need_line(&b, t, "until after a repeat's statements: starts a line"); break; }
 			}
 			break;
-		case N_ROUTINE:   /* Db2, PostgreSQL: each line of the header starts a line */
-			if (m->opts & BM_OPT_DIALECT) CHILDREN(ch, i) if (m->n[ch].kind == N_OPTION) need_line(&b, first_sig(m, ch), "a routine's header after its parameters: starts a line");
+		case N_ROUTINE:   /* Db2, PostgreSQL: each line of the header starts a line (not what follows a body: $$ language sql, as 'x' language c) */
+			if (m->opts & BM_OPT_DIALECT) {
+				size_t own = m->n[i].a;   /* the routine's own tokens before child ch */
+				CHILDREN(ch, i) {
+					int body = m->n[ch].kind == N_BLOCK;
+					for (size_t t = own; t < m->n[ch].a && !body; t++) body = tkw(m, t) == K_as;
+					if (body) break;
+					if (m->n[ch].kind == N_OPTION && tkw(m, kw) != K_do) need_line(&b, first_sig(m, ch), "a routine's header after its parameters: starts a line");
+					own = m->n[ch].z;
+				}
+			}
 			break;
 		case N_IF: case N_WHILE: case N_ELSE: {
 			/* Db2, PostgreSQL: a condition (a for's query) over more lines: its
@@ -400,8 +412,10 @@ void bm_break_rules(Bm *m, const Layout *l, BmVerdict v, void *ctx)
 				if (m->n[ch].kind == N_BLOCK) {
 					size_t o = first_sig(m, ch);
 					int ow = tkw(m, o);
-					if (from != SIZE_MAX && (ow == K_then || ow == K_do) && break_within(&b, from, prev_sig(m, o)))
-						need_line(&b, o, ow == K_then ? "then after a condition over more lines: starts a line" : "do after a query or condition over more lines: starts a line");
+					if (from != SIZE_MAX && (ow == K_then || ow == K_do || ow == K_loop) && break_within(&b, from, prev_sig(m, o)))
+						need_line(&b, o, ow == K_then ? "then after a condition over more lines: starts a line"
+						                 : ow == K_do ? "do after a query or condition over more lines: starts a line"
+						                 : "loop after a query or condition over more lines: starts a line");
 					break;
 				}
 				if (from == SIZE_MAX) from = first_sig(m, ch);

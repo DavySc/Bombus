@@ -81,7 +81,7 @@ function character(line, col) {
 const diagnostics = vscode.languages.createDiagnosticCollection('bombus');
 const timers = new Map();
 
-// the documents bombus handles: bombus.languages (Oracle SQL Developer
+// the documents Bombus handles: bombus.languages (Oracle SQL Developer
 // claims .sql files as oracle-sql, so the default has it too)
 function languages() { return vscode.workspace.getConfiguration('bombus').get('languages') || ['sql']; }
 function handles(doc) { return languages().includes(doc.languageId); }

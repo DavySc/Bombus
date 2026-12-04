@@ -10,7 +10,7 @@
 enum {
 	T_WORD,      /* identifier or keyword, unquoted (also #temp and $action) */
 	T_QNAME,     /* [name] or "name" */
-	T_VAR,       /* @x, @@x */
+	T_VAR,       /* @x, @@x; PostgreSQL: $1 */
 	T_PARAM,     /* a run of name characters holding a template parameter: [COL], @[COL], [TAB]_log */
 	T_STRING,    /* '..', N'..' */
 	T_NUMBER,    /* 1, 1.5, .5, 1e3, 0x1F, $12 */
@@ -19,6 +19,9 @@ enum {
 	T_LCOMMENT,  /* -- to the end of the line */
 	T_BCOMMENT,  /* slash-star, nested as in SQL Server */
 	T_GO,        /* GO [count] alone on its line */
+	T_LB, T_RB,  /* PostgreSQL: the [ ] of a subscript or an array */
+	T_DOLLAR,    /* PostgreSQL: the $$ or $tag$ around a routine body read as code (Tok.kw:
+	                1 the opening tag, 2 the closing one) */
 	T_ERR,       /* a byte SQL Server rejects, or an unclosed string, name or comment */
 };
 
@@ -100,6 +103,8 @@ int bm_reserved_in(int k, unsigned dialect);
 /* builtins.c: SQL Server's built-in function and type names, any case */
 int bm_builtin_function(const char *s, size_t n);
 int bm_builtin_type(const char *s, size_t n);
+int bm_known_in(int k, unsigned dialect);
+int bm_builtin_type_in(const char *s, size_t n, unsigned dialect);   /* and the dialect's own (opts & BM_OPT_DIALECT) */
 int bm_builtins_sorted(void);
 /* check.c: the checks on a parsed text (findings appended to m->f) */
 enum { MODE_CHECK, MODE_GENERIC, MODE_SKIP };

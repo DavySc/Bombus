@@ -149,11 +149,20 @@ static void relations(R *r)
 		case N_BLOCK: case N_TRY: case N_CATCH: {
 			/* Db2, PostgreSQL: then, do, loop and repeat open a block as begin does */
 			int ow = tkw(m, a);
+			if (proc && m->t[a].kind == T_DOLLAR) {   /* PostgreSQL: a body, at the column of the line of its $$ (as $$, do $$) */
+				CHILDREN(ch, i) if (bm_is_stmt(m->n[ch].kind)) set_node(r, ch, REL_LINE, a, 0, "a statement of a body: the line of its $$");
+				for (size_t t = a + 1; t < n->z; t++) if (f->tf[t] & TF_CLOSER) set(r, t, REL_LINE, a, 0, "the closing $$ under the line of the opening one");
+				break;
+			}
 			const char *in = ow == K_then ? "a statement after then: the line of then + 4" : ow == K_do ? "a statement after do: the line of do + 4"
 			               : ow == K_loop ? "a statement in a loop: the line of loop + 4" : ow == K_repeat ? "a statement in a repeat: the line of repeat + 4"
-			               : "a statement in a block: its begin + 4";
+			               : ow == K_exception ? "a handler: its exception + 4" : "a statement in a block: its begin + 4";
 			size_t after = a + 1;   /* after the last statement: a repeat's until */
-			CHILDREN(ch, i) if (bm_is_stmt(m->n[ch].kind)) set_node(r, ch, bk, a, 4, in), after = m->n[ch].z;
+			CHILDREN(ch, i) if (bm_is_stmt(m->n[ch].kind)) {
+				/* PostgreSQL: begin .. exception .. end, exception under its begin */
+				int exc = proc && m->n[ch].kind == N_CATCH && tkw(m, first_sig(m, ch)) == K_exception;
+				set_node(r, ch, bk, a, exc ? 0 : 4, exc ? "exception under its begin" : in), after = m->n[ch].z;
+			}
 			if (proc && ow == K_repeat)
 				for (size_t t = after; t < n->z; t++) if (tkw(m, t) == K_until) { set(r, t, bk, a, 0, "until under its repeat"); break; }
 			for (size_t t = n->a; t < n->z; t++) if (f->tf[t] & TF_CLOSER)
@@ -177,7 +186,7 @@ static void relations(R *r)
 					int ew = tkw(m, first_sig(m, ch));
 					if (proc && tkw(m, a) == K_case)   /* a case statement: when and else at the case + 4, as in a case expression */
 						set_node(r, ch, bk, a, 4, ew == K_when ? "a when of a case: its case + 4" : "the else of a case: its case + 4");
-					else set_node(r, ch, bk, a, 0, ew == K_elseif ? "elseif under its if" : "else under its if");
+					else set_node(r, ch, bk, a, 0, ew == K_elseif || ew == K_elsif ? "elseif under its if" : "else under its if");
 				}
 				nth++;
 			}
@@ -192,7 +201,7 @@ static void relations(R *r)
 				int ck = m->n[ch].kind;
 				if (!bm_is_stmt(ck)) continue;
 				if (proc) {   /* elseif .. then: then under the elseif; else: each statement at the else + 4 */
-					if (ck == N_BLOCK && (tkw(m, a) == K_elseif || tkw(m, a) == K_when))
+					if (ck == N_BLOCK && (tkw(m, a) == K_elseif || tkw(m, a) == K_elsif || tkw(m, a) == K_when))
 						set_node(r, ch, bk, a, 0, tkw(m, a) == K_when ? "then under its when" : "then under its elseif");
 					else set_node(r, ch, bk, a, 4, "a statement of an else: the else + 4");
 					continue;

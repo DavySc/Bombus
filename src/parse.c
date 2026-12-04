@@ -36,8 +36,12 @@ typedef struct {
 	Memo *memo;        /* per token: the statement starting there failed (NULL: none yet) */
 	int want_end;      /* Db2, PostgreSQL: the word after END the open construct takes (K_if
 	                      for END IF), 0 for a plain END; a statement starts with 0 */
+	int body;          /* PostgreSQL: inside a routine body (or a template: a piece of one),
+	                      where BEGIN opens a block, not a transaction */
 } P;
 #define PROCEDURAL(p) ((p)->dialect != 0)   /* Db2 or PostgreSQL: if .. then .. end if, loops, ; ends statements */
+#define DB2(p) ((p)->dialect == BM_OPT_DB2)
+#define PG(p) ((p)->dialect == BM_OPT_PG)
 
 #define MAXDEPTH 400
 
@@ -52,7 +56,16 @@ static size_t sig(P *p, int n)
 }
 static int kind(P *p, int n) { size_t i = sig(p, n); return i < p->m->nt ? p->m->t[i].kind : -1; }
 static int kw(P *p, int n) { size_t i = sig(p, n); return i < p->m->nt && p->m->t[i].kind == T_WORD ? p->m->t[i].kw : 0; }
-static int at_end(P *p) { int k = kind(p, 0); return k < 0 || k == T_GO; }
+/* the end of the text, GO, or (PostgreSQL) the closing tag of the body around */
+static int at_end(P *p)
+{
+	size_t i = sig(p, 0);
+	if (i >= p->m->nt) return 1;
+	const Tok *t = &p->m->t[i];
+	return t->kind == T_GO || (t->kind == T_DOLLAR && t->kw == 2);
+}
+/* PostgreSQL: a body's opening tag at n */
+static int dollar_open(P *p, int n) { size_t i = sig(p, n); return i < p->m->nt && p->m->t[i].kind == T_DOLLAR && p->m->t[i].kw == 1; }
 static int op(P *p, int n, const char *s)
 {
 	size_t i = sig(p, n);
@@ -153,9 +166,10 @@ static int starter_kw(int k)
 /* a statement may start at n: a starter (WITH only before a CTE), or a label */
 static int cte_ahead(P *p, int n)
 {
-	int k = kind(p, n + 1);
+	int r = PG(p) && word_is(p, n + 1, "recursive");   /* PostgreSQL: with recursive x as */
+	int k = kind(p, n + 1 + r);
 	return kw(p, n) == K_with && (k == T_WORD || k == T_QNAME || k == T_PARAM)
-	    && (kw(p, n + 2) == K_as || kind(p, n + 2) == T_LP);
+	    && (kw(p, n + 2 + r) == K_as || kind(p, n + 2 + r) == T_LP);
 }
 /* Db2 and PostgreSQL: for v as (a loop over a query), get diagnostics */
 static int for_loop_ahead(P *p, int n)
@@ -176,13 +190,28 @@ static int proc_starter(P *p, int n)
 	return k == K_call || k == K_leave || k == K_iterate || k == K_loop || k == K_repeat || k == K_signal || k == K_resignal
 	    || k == K_values || for_loop_ahead(p, n) || proc_generic(p, n);
 }
+static int pg_starter(P *p, int n);
 static int stmt_start(P *p, int n)
 {
 	int k = kw(p, n);
 	if (k == K_with) return cte_ahead(p, n);
 	if (k == K_throw || k == K_enable || k == K_disable) return line_start(p, n);
-	if (PROCEDURAL(p) && proc_starter(p, n)) return 1;
+	if (DB2(p) && proc_starter(p, n)) return 1;
+	if (PG(p) && pg_starter(p, n)) return 1;
 	return starter_kw(k) || kind(p, n) == T_SEMI;
+}
+/* a statement word of the dialect's own (Db2 SQL PL, PL/pgSQL) at n */
+static int dialect_starter(P *p, int n) { return DB2(p) ? proc_starter(p, n) : pg_starter(p, n); }
+/* PostgreSQL: a body at its opening tag, kept as written: up to its closing tag */
+static void skip_body(P *p)
+{
+	int d = 0;
+	do {
+		size_t i = sig(p, 0);
+		if (i >= p->m->nt) { fail(p); return; }
+		if (p->m->t[i].kind == T_DOLLAR) d += p->m->t[i].kw == 1 ? 1 : -1;
+		bump(p, R_NONE);
+	} while (d > 0);
 }
 /* Db2 and PostgreSQL: the word after END that names what it closes */
 static int end_word(int w) { return w == K_if || w == K_while || w == K_for || w == K_loop || w == K_repeat || w == K_case; }
@@ -205,25 +234,29 @@ static int own_clause(int first, int w)
 static void skip_rest(P *p, int stop_on_semi)
 {
 	int d = 0, c = 0, b = 0;   /* bracket depth, open CASEs (their ELSE and END do not stop), open BEGINs */
-	int first = p->last ? p->m->t[p->last - 1].kw : 0;   /* the statement's first word */
+	int first = last_kw(p);   /* the statement's first word */
 	/* Db2, PostgreSQL: open IF, CASE (a statement), WHILE, FOR, LOOP, REPEAT
 	   (closed by END IF, ...), the failed statement's own among them; while one
-	   is open, its statements' `;` and first words do not stop */
-	int ctl = PROCEDURAL(p) && (first == K_if || first == K_case || first == K_while || first == K_for || first == K_loop || first == K_repeat);
+	   is open, its statements' `;` and first words do not stop. PostgreSQL: every
+	   loop has one LOOP (while .. loop, for .. loop), so LOOP counts, not WHILE or FOR */
+	int ctl = PROCEDURAL(p) && (first == K_if || first == K_case || first == K_loop
+	                            || (!PG(p) && (first == K_while || first == K_for || first == K_repeat)));
 	while (!at_end(p)) {
 		int k = kind(p, 0), w = kw(p, 0);
+		if (k == T_DOLLAR) { skip_body(p); continue; }   /* PostgreSQL: a body inside, as written */
 		if (PROCEDURAL(p) && !d) {
 			int pw = last_kw(p);
 			int at_statement = !p->last || pw == K_then || pw == K_else || pw == K_loop || pw == K_do || pw == K_begin
 			                   || pw == K_repeat || p->m->t[p->last - 1].kind == T_SEMI;
 			if (w == K_end && end_word(kw(p, 1)) && ctl) { ctl--; bump(p, R_KEYWORD); bump(p, R_KEYWORD); continue; }
 			if (w == K_end && kw(p, 1) == K_case && c) { c--; bump(p, R_KEYWORD); bump(p, R_KEYWORD); continue; }
-			if (pw != K_end && (w == K_while || w == K_loop || w == K_repeat || for_loop_ahead(p, 0)
-			                    || ((w == K_if || w == K_case) && at_statement))) {
+			if (pw != K_end && (PG(p) ? w == K_loop || ((w == K_if || w == K_case) && at_statement)
+			                          : w == K_while || w == K_loop || w == K_repeat || for_loop_ahead(p, 0)
+			                            || ((w == K_if || w == K_case) && at_statement))) {
 				ctl++;
 				if (w == K_case) { bump(p, R_KEYWORD); continue; }   /* a case statement: closed by END CASE */
 			}
-			if (w == K_elseif && ctl) { bump(p, R_KEYWORD); continue; }
+			if ((w == K_elseif || (PG(p) && w == K_elsif)) && ctl) { bump(p, R_KEYWORD); continue; }
 			if (w == K_else && ctl && !c) { bump(p, R_KEYWORD); continue; }
 		}
 		int open = PROCEDURAL(p) && ctl;
@@ -237,7 +270,8 @@ static void skip_rest(P *p, int stop_on_semi)
 		/* an END the failed text did not open closes the block around it, also
 		   mid-line (`if @x = 1 begin bad(1) return end`) */
 		if (!d && w == K_end && p->last) break;
-		if (!d && (w == K_end || w == K_else || (w == K_elseif && PROCEDURAL(p)) || (stmt_start(p, 0) && !own_clause(first, w) && !open))
+		if (!d && (w == K_end || w == K_else || (w == K_elseif && PROCEDURAL(p)) || (w == K_elsif && PG(p))
+		           || (stmt_start(p, 0) && !own_clause(first, w) && !open))
 		    && line_start(p, 0) && p->last) break;
 		if (!d && k == T_SEMI && !open) { if (stop_on_semi) bump(p, R_NONE); break; }
 		if (k == T_LP) d++;
@@ -268,16 +302,19 @@ static void dotted(P *p, int role)
 	}
 	close_(p, n);
 }
+static void pg_type(P *p);
+static int pg_type_words(P *p, int n);
 static void type_(P *p)
 {
 	size_t n = open_(p, N_TYPE);
+	if (PG(p)) { pg_type(p); close_(p, n); return; }
 	if (name_kind(kind(p, 0)) || kw(p, 0)) dotted(p, R_TYPE); else fail(p);
 	if (kind(p, 0) == T_LP) {   /* (max), (10), (10, 2) */
 		bump(p, R_NONE);
 		while (!p->err && kind(p, 0) != T_RP && !at_end(p)) bump(p, R_NONE);
 		need_kind(p, T_RP);
 	}
-	if (PROCEDURAL(p)) {   /* Db2: varchar(10) ccsid 1208, char(16) for bit data */
+	if (DB2(p)) {   /* Db2: varchar(10) ccsid 1208, char(16) for bit data */
 		if (word_is(p, 0, "ccsid") && kind(p, 1) == T_NUMBER) { bump(p, R_KEYWORD); bump(p, R_NONE); }
 		if (kw(p, 0) == K_for && (word_is(p, 1, "bit") || word_is(p, 1, "sbcs") || word_is(p, 1, "mixed")) && word_is(p, 2, "data")) {
 			bump(p, R_KEYWORD); bump(p, R_KEYWORD); bump(p, R_KEYWORD);
@@ -309,10 +346,12 @@ static void update_(P *p);
 static void delete_(P *p);
 static void merge_(P *p);
 static void list(P *p, int stop1, int stop2);
+static void stray_end(P *p);
 
 static int query_ahead(P *p, int n) { int k = kw(p, n); return k == K_select || cte_ahead(p, n) || (kind(p, n) == T_LP && query_ahead(p, n + 1)); }
 
 static void args_(P *p);
+static void order_items(P *p);
 /* Db2 and PostgreSQL: arguments the expression grammar does not read (json_table
    .. columns (..), json_query(x format json returning clob), json_object(key ..
    value ..)) are a GENERIC token run, kept as written */
@@ -351,6 +390,9 @@ static void args_(P *p)
 			if (PROCEDURAL(p) && name_kind(kind(p, 0)) && op(p, 1, "=>")) { bump(p, R_NAME); bump(p, R_NONE); }   /* name => value */
 			if (kw(p, 0) == K_select || cte_ahead(p, 0)) query(p); else if (kw(p, 0) != K_from) expr(p);   /* (select ..) is an operand */
 			if (!p->err && eat_kw(p, K_from)) expr(p);   /* trim('x' from y), trim(from y) */
+			/* PostgreSQL: substring(x from 1 for 2), overlay(x placing y from 1), string_agg(x, ',' order by y) */
+			while (PG(p) && !p->err && (kw(p, 0) == K_for || kw(p, 0) == K_from || word_is(p, 0, "placing"))) { bump(p, R_KEYWORD); expr(p); }
+			if (PG(p) && !p->err && kw(p, 0) == K_order && kw(p, 1) == K_by) { bump(p, R_KEYWORD); bump(p, R_KEYWORD); order_items(p); }
 			if (p->err || !eat_kind(p, T_COMMA)) break;
 		}
 	}
@@ -475,7 +517,42 @@ static void primary(P *p)
 {
 	int k = kind(p, 0), w = kw(p, 0);
 	if (k == T_NUMBER || k == T_STRING) { leaf(p, N_LIT, R_NONE); return; }
-	if (w == K_null || w == K_default) { leaf(p, N_LIT, R_KEYWORD); return; }
+	if (w == K_null || w == K_default || (PG(p) && (w == K_true || w == K_false))) { leaf(p, N_LIT, R_KEYWORD); return; }
+	if (PG(p) && ((w == K_array && kind(p, 1) == T_LB) || k == T_LB)) {   /* array[1, 2], array[[1, 2], [3, 4]] */
+		size_t n = open_(p, N_PAREN);
+		if (w == K_array) bump(p, R_KEYWORD);
+		bump(p, R_NONE);
+		if (kind(p, 0) != T_RB) for (;;) { expr(p); if (p->err || !eat_kind(p, T_COMMA)) break; }
+		need_kind(p, T_RB);
+		close_(p, n);
+		return;
+	}
+	/* PostgreSQL: a typed literal, interval '1 day', date '2024-01-31', timestamp with time zone '..' */
+	if (PG(p) && k == T_WORD && (kind(p, 1) == T_STRING || (pg_type_words(p, 0) && kind(p, 2) == T_STRING)
+	                             || (word_is(p, 0, "timestamp") && kw(p, 1) == K_with && kind(p, 4) == T_STRING))
+	    && (bm_builtin_type(p->m->src + p->m->t[sig(p, 0)].s, p->m->t[sig(p, 0)].e - p->m->t[sig(p, 0)].s) || word_is(p, 0, "interval")
+	        || word_is(p, 0, "timestamp") || word_is(p, 0, "timestamptz") || word_is(p, 0, "date") || word_is(p, 0, "time")
+	        || word_is(p, 0, "text") || word_is(p, 0, "boolean") || word_is(p, 0, "jsonb") || word_is(p, 0, "json") || pg_type_words(p, 0))) {
+		size_t n = open_(p, N_CAST);
+		int iv = word_is(p, 0, "interval");
+		size_t t = open_(p, N_TYPE);
+		pg_type(p);
+		close_(p, t);
+		need_kind(p, T_STRING);
+		if (iv) {   /* interval '1' day, interval '1:30' hour to minute */
+			static const char *const fields[] = { "year", "month", "day", "hour", "minute", "second" };
+			for (int more = 1; more; ) {
+				more = 0;
+				for (size_t i = 0; i < sizeof fields / sizeof *fields; i++) if (word_is(p, 0, fields[i])) { bump(p, R_KEYWORD); more = eat_kw(p, K_to); break; }
+			}
+		}
+		close_(p, n);
+		return;
+	}
+	if (PG(p) && (w == K_localtime || w == K_localtimestamp || w == K_current_schema || w == K_current_role || w == K_current_catalog)) {
+		leaf(p, N_NAME, R_FUNCTION);
+		return;
+	}
 	if (k == T_VAR) {
 		size_t n = open_(p, N_VARREF);
 		bump(p, R_NONE);
@@ -513,7 +590,7 @@ static void primary(P *p)
 	}
 	if (niladic(w)) { leaf(p, N_NAME, R_FUNCTION); return; }
 	/* Db2 special registers: current timestamp, current date, current server, .. */
-	if (PROCEDURAL(p) && w == K_current && kind(p, 1) == T_WORD && kw(p, 1) != K_of) {
+	if (DB2(p) && w == K_current && kind(p, 1) == T_WORD && kw(p, 1) != K_of) {
 		size_t n = open_(p, N_NAME);
 		bump(p, R_FUNCTION); bump(p, R_FUNCTION);
 		close_(p, n);
@@ -531,7 +608,7 @@ static void primary(P *p)
 	if ((name_kind(k) && (!reserved(p, w) || func_kw(w) || kind(p, 1) == T_LP)) || k == T_DOT) {
 		size_t mark = p->m->nn;
 		dotted(p, R_NAME);
-		if (op(p, 0, "::")) {   /* type::method(...) */
+		if (!PG(p) && op(p, 0, "::")) {   /* T-SQL: type::method(...) */
 			bump(p, R_NONE);
 			bump(p, R_FUNCTION);
 		}
@@ -545,6 +622,15 @@ static void primary(P *p)
 			if (kw(p, 0) == K_within) {
 				bump(p, R_KEYWORD); need_kw(p, K_group); need_kind(p, T_LP); need_kw(p, K_order); need_kw(p, K_by);
 				order_items(p); need_kind(p, T_RP);
+			}
+			/* PostgreSQL: count(*) filter (where ..) */
+			if (PG(p) && word_is(p, 0, "filter") && kind(p, 1) == T_LP) {
+				bump(p, R_KEYWORD); bump(p, R_NONE);
+				size_t w = open_(p, N_WHERE);
+				need_kw(p, K_where);
+				expr(p);
+				close_(p, w);
+				need_kind(p, T_RP);
 			}
 			/* first_value(x) ignore nulls over (..) (SQL Server 2022) */
 			if ((word_is(p, 0, "ignore") || word_is(p, 0, "respect")) && word_is(p, 1, "nulls")) { bump(p, R_KEYWORD); bump(p, R_KEYWORD); }
@@ -579,6 +665,19 @@ static void postfix(P *p)
 			size_t n = wrap(p, mark, N_BIN);
 			bump(p, R_KEYWORD);
 			close_(p, n);
+		} else if (PG(p) && op(p, 0, "::")) {   /* x::int, x::text[] */
+			size_t n = wrap(p, mark, N_CAST);
+			bump(p, R_NONE);
+			type_(p);
+			close_(p, n);
+		} else if (PG(p) && kind(p, 0) == T_LB) {   /* a[1], a[1:2], a[:2] */
+			size_t n = wrap(p, mark, N_BIN);
+			bump(p, R_NONE);
+			if (!op(p, 0, ":")) expr(p);
+			if (eat_op(p, ":") && kind(p, 0) != T_RB) expr(p);
+			need_kind(p, T_RB);
+			if (kind(p, 0) == T_DOT) methods(p);   /* (a[1]).f */
+			close_(p, n);
 		} else if (kw(p, 0) == K_at && word_is(p, 1, "time") && word_is(p, 2, "zone")) {
 			size_t n = wrap(p, mark, N_BIN);
 			bump(p, R_KEYWORD); bump(p, R_KEYWORD); bump(p, R_KEYWORD);
@@ -612,10 +711,31 @@ static void additive(P *p)
 	size_t mark = p->m->nn;
 	mult(p);
 	while (!p->err && (op(p, 0, "+") || op(p, 0, "-") || op(p, 0, "&") || op(p, 0, "|") || op(p, 0, "^") || op(p, 0, "||")
-	                   || (PROCEDURAL(p) && word_is(p, 0, "concat") && kind(p, 1) != T_LP))) {
+	                   || (DB2(p) && word_is(p, 0, "concat") && kind(p, 1) != T_LP))) {
 		size_t n = wrap(p, mark, N_BIN);
 		bump(p, kind(p, 0) == T_WORD ? R_KEYWORD : R_NONE);
 		mult(p);
+		close_(p, n);
+	}
+}
+/* PostgreSQL: an operator of its own (not arithmetic, comparison or a separator):
+   ->>, @>, ~, &&, .. */
+static int pg_other_op(P *p)
+{
+	static const char *const not_others[] = { "=", "<>", "!=", "<", ">", "<=", ">=", "::", ":=", "..", ":", "=>", "+", "-", "*",
+	                                          "/", "%", "^", "&", "|", "||" };
+	if (!PG(p) || kind(p, 0) != T_OP) return 0;
+	for (size_t i = 0; i < sizeof not_others / sizeof *not_others; i++) if (op(p, 0, not_others[i])) return 0;
+	return 1;
+}
+static void other(P *p)
+{
+	size_t mark = p->m->nn;
+	additive(p);
+	while (!p->err && pg_other_op(p)) {
+		size_t n = wrap(p, mark, N_BIN);
+		bump(p, R_NONE);
+		additive(p);
 		close_(p, n);
 	}
 }
@@ -628,15 +748,27 @@ static int cmp_op(P *p)
 static void predicate(P *p)
 {
 	size_t mark = p->m->nn;
-	additive(p);
+	other(p);
 	if (p->err) return;
-	int neg = kw(p, 0) == K_not && (kw(p, 1) == K_between || kw(p, 1) == K_in || kw(p, 1) == K_like);
+	int neg = kw(p, 0) == K_not && (kw(p, 1) == K_between || kw(p, 1) == K_in || kw(p, 1) == K_like
+	                                || (PG(p) && (kw(p, 1) == K_ilike || kw(p, 1) == K_similar)));
 	int k = kw(p, neg);
 	if (cmp_op(p)) {
 		size_t n = wrap(p, mark, N_CMP);
 		bump(p, R_NONE);
 		if (kw(p, 0) == K_any || kw(p, 0) == K_all || kw(p, 0) == K_some) { bump(p, R_KEYWORD); primary(p); }
-		else additive(p);
+		else other(p);
+		close_(p, n);
+	} else if (PG(p) && (word_is(p, 0, "isnull") || word_is(p, 0, "notnull"))) {
+		size_t n = wrap(p, mark, N_IS);
+		bump(p, R_KEYWORD);
+		close_(p, n);
+	} else if (PG(p) && k == K_similar && kw(p, neg + 1) == K_to) {   /* [not] similar to x [escape y] */
+		size_t n = wrap(p, mark, N_LIKE);
+		if (neg) bump(p, R_KEYWORD);
+		bump(p, R_KEYWORD); bump(p, R_KEYWORD);
+		other(p);
+		if (eat_kw(p, K_escape)) other(p);
 		close_(p, n);
 	} else if (k == K_between) {
 		size_t n = wrap(p, mark, N_BETWEEN);
@@ -652,7 +784,7 @@ static void predicate(P *p)
 		bump(p, R_KEYWORD);
 		primary(p);   /* a subquery or a bracketed list */
 		close_(p, n);
-	} else if (k == K_like) {
+	} else if (k == K_like || (PG(p) && k == K_ilike)) {
 		size_t n = wrap(p, mark, N_LIKE);
 		if (neg) bump(p, R_KEYWORD);
 		bump(p, R_KEYWORD);
@@ -667,7 +799,8 @@ static void predicate(P *p)
 		else if (PROCEDURAL(p) && word_is(p, 0, "json")) {   /* is [not] json [object|array|scalar] */
 			bump(p, R_KEYWORD);
 			if (word_is(p, 0, "object") || word_is(p, 0, "array") || word_is(p, 0, "scalar") || word_is(p, 0, "value")) bump(p, R_KEYWORD);
-		} else need_kw(p, K_null);
+		} else if (PG(p) && (kw(p, 0) == K_true || kw(p, 0) == K_false || word_is(p, 0, "unknown"))) bump(p, R_KEYWORD);   /* is [not] true */
+		else need_kw(p, K_null);
 		close_(p, n);
 	}
 }
@@ -740,7 +873,7 @@ static void select_item(P *p)
 {
 	size_t n = open_(p, N_ITEM);
 	/* @v = x, @v += x, alias = x */
-	if ((kind(p, 0) == T_VAR || name_kind(kind(p, 0))) && kind(p, 1) == T_OP && !op(p, 1, "<>") && !op(p, 1, "<")
+	if (!PG(p) && (kind(p, 0) == T_VAR || name_kind(kind(p, 0))) && kind(p, 1) == T_OP && !op(p, 1, "<>") && !op(p, 1, "<")
 	    && !op(p, 1, ">") && !op(p, 1, "<=") && !op(p, 1, ">=") && !op(p, 1, "!=")
 	    && (op(p, 1, "=") || (p->m->t[sig(p, 1)].e - p->m->t[sig(p, 1)].s == 2 && p->m->src[p->m->t[sig(p, 1)].e - 1] == '='))) {
 		bump(p, kind(p, 0) == T_VAR ? R_NONE : R_NAME);
@@ -766,6 +899,7 @@ static int join_ahead(P *p)
 {
 	int w = kw(p, 0);
 	if (w == K_join) return 1;
+	if (PG(p) && w == K_natural) return 1;
 	if (w == K_inner || w == K_cross) return kw(p, 1) == K_join || kw(p, 1) == K_apply || word_is(p, 1, "hash") || word_is(p, 1, "loop") || kw(p, 1) == K_merge;
 	if (w == K_left || w == K_right || w == K_full) return kw(p, 1) == K_join || kw(p, 1) == K_outer || word_is(p, 1, "hash") || word_is(p, 1, "loop") || kw(p, 1) == K_merge;
 	if (w == K_outer) return kw(p, 1) == K_apply;
@@ -774,7 +908,7 @@ static int join_ahead(P *p)
 static void join_(P *p)
 {
 	size_t n = open_(p, N_JOIN);
-	int apply = 0, cross = kw(p, 0) == K_cross;
+	int apply = 0, cross = kw(p, 0) == K_cross || kw(p, 0) == K_natural;
 	while (!p->err && kw(p, 0) != K_join && kw(p, 0) != K_apply) bump(p, R_KEYWORD);
 	apply = kw(p, 0) == K_apply;
 	bump(p, R_KEYWORD);
@@ -782,8 +916,8 @@ static void join_(P *p)
 	if (!apply && !cross) {
 		while (!p->err && join_ahead(p)) join_(p);   /* nested: a join b join c on .. on .. */
 		size_t o = open_(p, N_ON);
-		need_kw(p, K_on);
-		expr(p);
+		if (PG(p) && kw(p, 0) == K_using) { bump(p, R_KEYWORD); paren_run(p); }   /* join t using (a, b) */
+		else { need_kw(p, K_on); expr(p); }
 		close_(p, o);
 	}
 	close_(p, n);
@@ -802,7 +936,7 @@ static void table_source(P *p)
 	size_t n = open_(p, N_TABLE);
 	if (PROCEDURAL(p) && word_is(p, 0, "lateral") && kind(p, 1) == T_LP) bump(p, R_KEYWORD);   /* lateral (select ..) */
 	int k = kind(p, 0);
-	if (PROCEDURAL(p) && (word_is(p, 0, "final") || word_is(p, 0, "new") || word_is(p, 0, "old")) && kw(p, 1) == K_table && kind(p, 2) == T_LP) {
+	if (DB2(p) && (word_is(p, 0, "final") || word_is(p, 0, "new") || word_is(p, 0, "old")) && kw(p, 1) == K_table && kind(p, 2) == T_LP) {
 		/* final table (insert ..): the rows a data change statement wrote */
 		bump(p, R_KEYWORD); bump(p, R_KEYWORD);
 		size_t d = open_(p, N_DERIVED);
@@ -847,6 +981,7 @@ static void table_source(P *p)
 			methods(p);   /* t.c.query('..').nodes('..') */
 			close_(p, c);
 			if (kw(p, 0) == K_with && kind(p, 1) == T_LP) { bump(p, R_KEYWORD); paren_run(p); }   /* openjson .. with (..) */
+			if (PG(p) && kw(p, 0) == K_with && word_is(p, 1, "ordinality")) { bump(p, R_KEYWORD); bump(p, R_KEYWORD); }
 		}
 	} else fail(p);
 	if (kw(p, 0) == K_for && word_is(p, 1, "system_time")) {   /* temporal: as of x | from x to y | between x and y | contained in (x, y) | all */
@@ -905,8 +1040,9 @@ static void group_by(P *p)
 static void select_core(P *p)
 {
 	size_t n = open_(p, N_SELECT);
-	need_kw(p, K_select);
+	if (PG(p) && word_is(p, 0, "perform")) bump(p, R_KEYWORD); else need_kw(p, K_select);
 	eat_kw(p, K_all) || eat_kw(p, K_distinct);
+	if (PG(p) && last_kw(p) == K_distinct && kw(p, 0) == K_on && kind(p, 1) == T_LP) { bump(p, R_KEYWORD); paren_run(p); }   /* distinct on (a, b) */
 	if (kw(p, 0) == K_top) top_(p);
 	size_t l = open_(p, N_LIST);
 	for (;;) { select_item(p); if (p->err || !eat_kind(p, T_COMMA)) break; }
@@ -914,6 +1050,7 @@ static void select_core(P *p)
 	if (kw(p, 0) == K_into) {
 		size_t i = open_(p, N_INTO);
 		bump(p, R_KEYWORD);
+		if (PG(p)) eat_kw(p, K_strict);
 		dotted(p, R_NAME);
 		if (PROCEDURAL(p)) while (!p->err && eat_kind(p, T_COMMA)) dotted(p, R_NAME);   /* into v, w */
 		close_(p, i);
@@ -935,8 +1072,10 @@ static void select_core(P *p)
 	}
 	close_(p, n);
 }
+static void values_(P *p);
 static void query_term(P *p)
 {
+	if (PG(p) && kw(p, 0) == K_values) { values_(p); return; }   /* return query values (..), (..) */
 	if (kind(p, 0) == T_LP) {
 		size_t n = open_(p, N_SUBQUERY);
 		bump(p, R_NONE);
@@ -949,6 +1088,7 @@ static void with_(P *p)
 {
 	size_t n = open_(p, N_WITH);
 	need_kw(p, K_with);
+	if (PG(p) && word_is(p, 0, "recursive")) bump(p, R_KEYWORD);
 	for (;;) {
 		size_t c = open_(p, N_CTE);
 		bump(p, R_NAME);
@@ -958,9 +1098,15 @@ static void with_(P *p)
 			close_(p, cols);
 		}
 		need_kw(p, K_as);
+		if (PG(p) && kw(p, 0) == K_not && word_is(p, 1, "materialized")) bump(p, R_KEYWORD);
+		if (PG(p) && word_is(p, 0, "materialized")) bump(p, R_KEYWORD);
 		size_t s = open_(p, N_SUBQUERY);
 		need_kind(p, T_LP);
-		query(p);
+		int d = kw(p, 0);   /* PostgreSQL: with x as (insert .. returning ..) */
+		if (PG(p) && d == K_insert) insert_(p);
+		else if (PG(p) && d == K_update) update_(p);
+		else if (PG(p) && d == K_delete) delete_(p);
+		else query(p);
 		need_kind(p, T_RP);
 		close_(p, s);
 		close_(p, c);
@@ -986,6 +1132,13 @@ static void query_tail(P *p)
 			}
 			close_(p, o);
 		}
+	}
+	while (PG(p) && !p->err && (kw(p, 0) == K_limit || kw(p, 0) == K_offset)) {   /* limit n|all, offset n [rows] */
+		size_t o = open_(p, N_OFFSET);
+		bump(p, R_KEYWORD);
+		if (!eat_kw(p, K_all)) expr(p);
+		if (word_is(p, 0, "row") || word_is(p, 0, "rows")) bump(p, R_KEYWORD);
+		close_(p, o);
 	}
 	if (kw(p, 0) == K_for && (word_is(p, 1, "xml") || word_is(p, 1, "json") || word_is(p, 1, "browse"))) {
 		size_t n = open_(p, N_FOR);
@@ -1013,8 +1166,18 @@ static void query_tail(P *p)
 			if (word_is(p, 0, "only")) bump(p, R_KEYWORD); else fail(p);
 			close_(p, o);
 		}
+		/* PostgreSQL: for update|no key update|share|key share [of t, ..] [nowait | skip locked] */
+		while (PG(p) && !p->err && kw(p, 0) == K_for && (kw(p, 1) == K_update || word_is(p, 1, "share") || word_is(p, 1, "no") || word_is(p, 1, "key"))) {
+			size_t f = open_(p, N_FOR);
+			bump(p, R_KEYWORD);
+			while (kw(p, 0) == K_update || word_is(p, 0, "share") || word_is(p, 0, "no") || word_is(p, 0, "key")) bump(p, R_KEYWORD);
+			if (eat_kw(p, K_of)) for (;;) { dotted(p, R_NAME); if (p->err || !eat_kind(p, T_COMMA)) break; }
+			if (word_is(p, 0, "nowait")) bump(p, R_KEYWORD);
+			else if (word_is(p, 0, "skip") && word_is(p, 1, "locked")) { bump(p, R_KEYWORD); bump(p, R_KEYWORD); }
+			close_(p, f);
+		}
 		/* Db2: an isolation clause, with ur */
-		if (kw(p, 0) == K_with && !cte_ahead(p, 0) && (word_is(p, 1, "ur") || word_is(p, 1, "cs") || word_is(p, 1, "rs") || word_is(p, 1, "rr") || word_is(p, 1, "nc"))) {
+		if (DB2(p) && kw(p, 0) == K_with && !cte_ahead(p, 0) && (word_is(p, 1, "ur") || word_is(p, 1, "cs") || word_is(p, 1, "rs") || word_is(p, 1, "rr") || word_is(p, 1, "nc"))) {
 			bump(p, R_KEYWORD); bump(p, R_KEYWORD);
 		}
 	}
@@ -1040,11 +1203,15 @@ static void query(P *p)
 
 static void output_(P *p)
 {
-	if (kw(p, 0) != K_output) return;
+	if (!(kw(p, 0) == K_output || (PG(p) && kw(p, 0) == K_returning))) return;   /* PostgreSQL: returning */
 	size_t n = open_(p, N_OUTPUT);
 	bump(p, R_KEYWORD);
 	for (;;) { select_item(p); if (p->err || !eat_kind(p, T_COMMA)) break; }
-	if (eat_kw(p, K_into)) {
+	if (PG(p) && kw(p, 0) == K_into) {   /* returning id into [strict] v */
+		bump(p, R_KEYWORD);
+		eat_kw(p, K_strict);
+		for (;;) { dotted(p, R_NAME); if (p->err || !eat_kind(p, T_COMMA)) break; }
+	} else if (eat_kw(p, K_into)) {
 		if (kind(p, 0) == T_VAR) bump(p, R_NONE); else dotted(p, R_NAME);
 		if (kind(p, 0) == T_LP) { size_t c = open_(p, N_COLUMNS); paren_run(p); close_(p, c); }
 	}
@@ -1073,6 +1240,7 @@ static void values_(P *p)
 	close_(p, n);
 }
 static void exec_(P *p);
+static void set_list(P *p);
 static void insert_(P *p)
 {
 	size_t n = open_(p, N_INSERT);
@@ -1093,6 +1261,23 @@ static void insert_(P *p)
 	else if (kw(p, 0) == K_exec || kw(p, 0) == K_execute) exec_(p);
 	else if (query_ahead(p, 0)) query(p);
 	else fail(p);
+	/* PostgreSQL: on conflict [(a, b) | on constraint c] [where ..] do nothing | do update set .. [where ..] */
+	if (PG(p) && !p->err && kw(p, 0) == K_on && word_is(p, 1, "conflict")) {
+		size_t c = open_(p, N_WHEN_MATCHED);
+		bump(p, R_KEYWORD); bump(p, R_KEYWORD);
+		if (kind(p, 0) == T_LP) { size_t l = open_(p, N_COLUMNS); paren_run(p); close_(p, l); }
+		else if (kw(p, 0) == K_on && kw(p, 1) == K_constraint) { bump(p, R_KEYWORD); bump(p, R_KEYWORD); bump(p, R_NAME); }
+		if (kw(p, 0) == K_where) where_(p, K_where, N_WHERE);
+		need_kw(p, K_do);
+		if (word_is(p, 0, "nothing")) bump(p, R_KEYWORD);
+		else if (kw(p, 0) == K_update) {
+			bump(p, R_KEYWORD);
+			set_list(p);
+			if (kw(p, 0) == K_where) where_(p, K_where, N_WHERE);
+		} else fail(p);
+		close_(p, c);
+	}
+	if (PG(p) && !p->err) output_(p);
 	close_(p, n);
 }
 static void set_list(P *p)
@@ -1125,6 +1310,7 @@ static void update_(P *p)
 	output_(p);
 	if (kw(p, 0) == K_from) from_(p);
 	if (kw(p, 0) == K_where) where_(p, K_where, N_WHERE);
+	if (PG(p)) output_(p);   /* returning */
 	query_tail(p);
 	close_(p, n);
 }
@@ -1137,7 +1323,18 @@ static void delete_(P *p)
 	target(p);
 	output_(p);
 	if (kw(p, 0) == K_from) from_(p);
+	if (PG(p) && kw(p, 0) == K_using) {   /* delete from t using u where .. */
+		size_t u = open_(p, N_FROM);
+		bump(p, R_KEYWORD);
+		for (;;) {
+			table_source(p);
+			while (!p->err && join_ahead(p)) join_(p);
+			if (p->err || !eat_kind(p, T_COMMA)) break;
+		}
+		close_(p, u);
+	}
 	if (kw(p, 0) == K_where) where_(p, K_where, N_WHERE);
+	if (PG(p)) output_(p);   /* returning */
 	query_tail(p);
 	close_(p, n);
 }
@@ -1470,7 +1667,8 @@ static void proc_end(P *p, int what)
 	if (open_end(p)) return;
 	need_kw(p, K_end);
 	need_kw(p, what);
-	if (kind(p, 0) == T_WORD && !reserved(p, kw(p, 0)) && !op(p, 1, ":") && !proc_starter(p, 0)) bump(p, R_NAME);   /* end loop l1 */
+	/* end loop l1; PostgreSQL: any word before the `;` (end loop outer;) */
+	if (kind(p, 0) == T_WORD && (!reserved(p, kw(p, 0)) || (PG(p) && kind(p, 1) == T_SEMI)) && !op(p, 1, ":") && !dialect_starter(p, 0)) bump(p, R_NAME);
 }
 static void if_proc(P *p)
 {
@@ -1479,7 +1677,7 @@ static void if_proc(P *p)
 	need_kw(p, K_if);
 	expr(p);
 	if (!p->err && !open_end(p)) proc_body(p, K_then, K_else);
-	while (!p->err && kw(p, 0) == K_elseif) {
+	while (!p->err && (kw(p, 0) == K_elseif || (PG(p) && kw(p, 0) == K_elsif))) {   /* PostgreSQL: elsif */
 		size_t e = open_(p, N_ELSE);
 		bump(p, R_KEYWORD);
 		expr(p);
@@ -1735,7 +1933,7 @@ static void routine_proc(P *p)
 		if (kind(p, 0) == T_LP) { size_t c = open_(p, N_COLUMNS); paren_run(p); close_(p, c); }
 		while (!p->err && kw(p, 0) != K_as && !at_end(p)) bump(p, R_KEYWORD);
 		need_kw(p, K_as);
-		query(p);
+		if (!(PG(p) && open_end(p))) query(p);
 	} else {
 		if (kind(p, 0) == T_LP && what != K_trigger) routine_params_proc(p);
 		/* the header up to the body (returns .., language sql, set option ..,
@@ -1817,6 +2015,522 @@ static int proc_statement(P *p, int w)
 	return 0;
 }
 
+/* ---- PostgreSQL and PL/pgSQL ---- */
+
+/* PostgreSQL: a statement word of its own at n (PL/pgSQL's, and SQL statements
+   the T-SQL grammar lacks) */
+static int pg_starter(P *p, int n)
+{
+	static const char *const words[] = { "perform", "raise", "assert", "vacuum", "analyze", "analyse", "reset", "show", "lock",
+	                                     "copy", "explain", "refresh", "listen", "notify", "unlisten", "discard", "reindex",
+	                                     "cluster", "savepoint", "release", "move", "abort", "start" };
+	int k = kw(p, n), k1 = kind(p, n + 1);
+	if (k == K_loop || k == K_foreach || k == K_exit || k == K_call) return 1;
+	if (k == K_for) return name_kind(k1) && (kw(p, n + 2) == K_in || kind(p, n + 2) == T_COMMA);   /* for r in */
+	if (k == K_do) return dollar_open(p, n + 1) || word_is(p, n + 1, "language");
+	if (op(p, n, "<<") && op(p, n + 2, ">>")) return 1;
+	if (word_is(p, n, "get")) return word_is(p, n + 1, "diagnostics") || word_is(p, n + 2, "diagnostics");
+	if (word_is(p, n, "comment")) return kw(p, n + 1) == K_on;
+	if (k1 == T_COMMA || k1 == T_RP || k1 == T_OP || k1 == T_DOT) return 0;   /* a name in a list or an expression */
+	for (size_t i = 0; i < sizeof words / sizeof *words; i++) if (word_is(p, n, words[i])) return 1;
+	return 0;
+}
+/* the statements of a body up to its closing tag (an END nothing opened: an
+   error of its own) */
+static void pg_statements(P *p)
+{
+	Bm *m = p->m;
+	for (;;) {
+		list(p, 0, 0);
+		if (m->oom || at_end(p) || kw(p, 0) != K_end) return;
+		if (end_word(kw(p, 1))) { stray_end(p); continue; }
+		size_t e = open_(p, N_ERROR);
+		size_t at = sig(p, 0);
+		bump(p, R_KEYWORD);
+		if (kind(p, 0) == T_SEMI) bump(p, R_NONE);
+		close_(p, e);
+		m->n[e].flags |= NF_ERROR;
+		bm_finding_fix(m, m->t[at].s, BM_PARSE, "an end without a begin", "remove it, or add its begin", -1, -1);
+	}
+}
+/* $$ .. $$: a routine's body, a BLOCK between its tags */
+static void pg_body(P *p)
+{
+	size_t b = open_(p, N_BLOCK);
+	if (!dollar_open(p, 0)) fail(p);
+	bump(p, R_NONE);
+	int want = p->want_end;
+	p->want_end = 0, p->body++;
+	pg_statements(p);
+	p->want_end = want, p->body--;
+	if (kind(p, 0) == T_DOLLAR) bump(p, R_NONE);
+	else if (!open_end(p)) fail(p);   /* a template: the body closes in another */
+	close_(p, b);
+}
+/* a multi-word type starts at n: double precision, character varying, .. */
+static int pg_type_words(P *p, int n)
+{
+	return (word_is(p, n, "double") && word_is(p, n + 1, "precision")) || (word_is(p, n, "bit") && word_is(p, n + 1, "varying"))
+	    || ((word_is(p, n, "character") || word_is(p, n, "char")) && word_is(p, n + 1, "varying"))
+	    || (word_is(p, n, "national") && (word_is(p, n + 1, "character") || word_is(p, n + 1, "char")))
+	    || ((word_is(p, n, "timestamp") || word_is(p, n, "time")) && (kw(p, n + 1) == K_with || word_is(p, n + 1, "without")));
+}
+/* PostgreSQL's types: int, numeric(10, 2), double precision, character varying(10),
+   timestamp(3) with time zone, t.c%type, t%rowtype, int[], int[3][3], int array */
+static void pg_type(P *p)
+{
+	if (pg_type_words(p, 0)) {
+		int national = word_is(p, 0, "national");
+		bump(p, R_TYPE); bump(p, R_TYPE);
+		if (national && word_is(p, 0, "varying")) bump(p, R_TYPE);
+	} else if (name_kind(kind(p, 0)) || kw(p, 0)) dotted(p, R_TYPE);
+	else fail(p);
+	if (kind(p, 0) == T_LP) {
+		bump(p, R_NONE);
+		while (!p->err && kind(p, 0) != T_RP && !at_end(p)) bump(p, R_NONE);
+		need_kind(p, T_RP);
+	}
+	if ((kw(p, 0) == K_with || word_is(p, 0, "without")) && word_is(p, 1, "time") && word_is(p, 2, "zone")) {
+		bump(p, R_KEYWORD); bump(p, R_KEYWORD); bump(p, R_KEYWORD);
+	}
+	if (op(p, 0, "%") && (word_is(p, 1, "type") || word_is(p, 1, "rowtype"))) { bump(p, R_NONE); bump(p, R_KEYWORD); }
+	while (!p->err && kind(p, 0) == T_LB) {
+		bump(p, R_NONE);
+		if (kind(p, 0) == T_NUMBER) bump(p, R_NONE);
+		need_kind(p, T_RB);
+	}
+	if (word_is(p, 0, "array")) {
+		bump(p, R_KEYWORD);
+		if (kind(p, 0) == T_LB) { bump(p, R_NONE); if (kind(p, 0) == T_NUMBER) bump(p, R_NONE); need_kind(p, T_RB); }
+	}
+}
+/* a declaration: name [constant] type [collate c] [not null] [:= | = | default x];
+   name alias for $1; name [[no] scroll] cursor [(params)] for|is query */
+static void pg_var(P *p)
+{
+	size_t v = open_(p, N_VAR_DECL);
+	if (name_kind(kind(p, 0)) && kw(p, 0) != K_begin) bump(p, R_NAME); else fail(p);
+	if (word_is(p, 0, "alias") && kw(p, 1) == K_for) {
+		bump(p, R_KEYWORD); bump(p, R_KEYWORD);
+		expr(p);
+	} else if (kw(p, 0) == K_cursor || word_is(p, 0, "scroll") || (word_is(p, 0, "no") && word_is(p, 1, "scroll"))) {
+		while (!p->err && !at_end(p) && kw(p, 0) != K_cursor) bump(p, R_KEYWORD);
+		need_kw(p, K_cursor);
+		if (kind(p, 0) == T_LP) { size_t c = open_(p, N_COLUMNS); paren_run(p); close_(p, c); }
+		if (kw(p, 0) == K_for || kw(p, 0) == K_is) bump(p, R_KEYWORD); else fail(p);
+		query(p);
+	} else {
+		if (word_is(p, 0, "constant")) bump(p, R_KEYWORD);
+		size_t t = open_(p, N_TYPE);
+		pg_type(p);
+		close_(p, t);
+		if (kw(p, 0) == K_collate) { bump(p, R_KEYWORD); bump(p, R_NAME); }
+		if (kw(p, 0) == K_not && kw(p, 1) == K_null) { bump(p, R_KEYWORD); bump(p, R_KEYWORD); }
+		if (op(p, 0, ":=") || op(p, 0, "=") || kw(p, 0) == K_default) { bump(p, kw(p, 0) ? R_KEYWORD : R_NONE); expr(p); }
+	}
+	need_kind(p, T_SEMI);
+	close_(p, v);
+}
+/* declare: the declarations up to the block's begin */
+static void pg_declare(P *p)
+{
+	size_t n = open_(p, N_DECLARE);
+	need_kw(p, K_declare);
+	while (!p->err && !at_end(p) && kw(p, 0) != K_begin && kw(p, 0) != K_declare) {
+		if (kind(p, 0) == T_PARAM && (at_end(p) || line_start(p, 1) || kind(p, 1) == T_PARAM)) {   /* a parameter line */
+			size_t t = open_(p, N_TPARAM);
+			while (kind(p, 0) == T_PARAM && !p->err) { bump(p, R_NONE); if (line_start(p, 0)) break; }
+			close_(p, t);
+		} else pg_var(p);
+	}
+	close_(p, n);
+}
+/* when division_by_zero or sqlstate '22012' then: an exception handler's conditions */
+static void pg_conditions(P *p)
+{
+	for (;;) {
+		if (word_is(p, 0, "sqlstate")) { bump(p, R_KEYWORD); primary(p); }
+		else if (word_is(p, 0, "others")) bump(p, R_KEYWORD);
+		else if (name_kind(kind(p, 0))) bump(p, R_NAME);
+		else fail(p);
+		if (p->err || !eat_kw(p, K_or)) break;
+	}
+}
+/* begin .. [exception when .. then ..] end [label]: a BLOCK; its exception part
+   a CATCH of handlers, each an ELSE (when) holding a THEN block */
+static void pg_block(P *p)
+{
+	size_t n = open_(p, N_BLOCK);
+	need_kw(p, K_begin);
+	list(p, K_end, K_exception);
+	if (!p->err && kw(p, 0) == K_exception) {
+		size_t c = open_(p, N_CATCH);
+		bump(p, R_KEYWORD);
+		while (!p->err && kw(p, 0) == K_when) {
+			size_t h = open_(p, N_ELSE);
+			bump(p, R_KEYWORD);
+			pg_conditions(p);
+			if (!p->err && !open_end(p)) proc_body(p, K_then, K_when);
+			close_(p, h);
+		}
+		if (!p->err && kw(p, 0) != K_end && !open_end(p)) fail(p);
+		close_(p, c);
+	}
+	if (!p->err && !open_end(p)) {
+		need_kw(p, K_end);
+		if (!p->err && kind(p, 0) == T_WORD && (!reserved(p, kw(p, 0)) || kind(p, 1) == T_SEMI) && !pg_starter(p, 0)) bump(p, R_NAME);   /* end label */
+	}
+	close_(p, n);
+}
+/* begin [work | transaction] [isolation level ..]: a transaction outside a body */
+static void pg_transaction(P *p)
+{
+	size_t n = open_(p, N_TRAN);
+	bump(p, R_KEYWORD);
+	while (!p->err && !at_end(p) && kind(p, 0) == T_WORD) bump(p, R_KEYWORD);
+	close_(p, n);
+}
+/* while c loop .. end loop [label] */
+static void pg_while(P *p)
+{
+	p->want_end = K_loop;
+	size_t n = open_(p, N_WHILE);
+	need_kw(p, K_while);
+	expr(p);
+	if (!p->err && !open_end(p)) proc_body(p, K_loop, 0);
+	if (!p->err) proc_end(p, K_loop);
+	close_(p, n);
+}
+/* for i in [reverse] a..b [by s] loop, for r in query loop, for r in execute x
+   [using ..] loop, foreach x [slice n] in array a loop; .. end loop [label] */
+static void pg_for(P *p)
+{
+	p->want_end = K_loop;
+	size_t n = open_(p, N_WHILE);
+	int each = kw(p, 0) == K_foreach;
+	bump(p, R_KEYWORD);
+	for (;;) { if (name_kind(kind(p, 0))) dotted(p, R_NAME); else fail(p); if (p->err || !eat_kind(p, T_COMMA)) break; }
+	if (each && word_is(p, 0, "slice")) { bump(p, R_KEYWORD); primary(p); }
+	need_kw(p, K_in);
+	if (each) { need_kw(p, K_array); expr(p); }
+	else if (word_is(p, 0, "reverse")) bump(p, R_KEYWORD);
+	if (each || p->err) ;
+	else if (query_ahead(p, 0)) query(p);
+	else if (kw(p, 0) == K_execute) {
+		bump(p, R_KEYWORD);
+		expr(p);
+		if (eat_kw(p, K_using)) for (;;) { expr(p); if (p->err || !eat_kind(p, T_COMMA)) break; }
+	} else {
+		expr(p);
+		if (eat_op(p, "..")) { expr(p); if (eat_kw(p, K_by)) expr(p); }
+	}
+	if (!p->err && !open_end(p)) proc_body(p, K_loop, 0);
+	if (!p->err) proc_end(p, K_loop);
+	close_(p, n);
+}
+/* exit|continue [label] [when c] */
+static void pg_exit(P *p, int w)
+{
+	size_t n = open_(p, w == K_continue ? N_CONTINUE : N_BREAK);
+	bump(p, R_KEYWORD);
+	/* exit l1, exit outer when ..: a label is any word but when */
+	if (kind(p, 0) == T_WORD && kw(p, 0) != K_when && (!reserved(p, kw(p, 0)) || kind(p, 1) == T_SEMI || kw(p, 1) == K_when)) bump(p, R_NAME);
+	if (eat_kw(p, K_when)) expr(p);
+	close_(p, n);
+}
+/* into [strict] a, b */
+static void pg_into(P *p)
+{
+	if (!eat_kw(p, K_into)) return;
+	eat_kw(p, K_strict);
+	for (;;) { if (name_kind(kind(p, 0))) dotted(p, R_NAME); else fail(p); if (p->err || !eat_kind(p, T_COMMA)) break; }
+}
+/* return [x], return next [x], return query q, return query execute x [using ..] */
+static void pg_return(P *p)
+{
+	size_t n = open_(p, N_RETURN);
+	bump(p, R_KEYWORD);
+	if (word_is(p, 0, "next")) bump(p, R_KEYWORD);
+	else if (word_is(p, 0, "query")) {
+		bump(p, R_KEYWORD);
+		if (kw(p, 0) == K_execute) {
+			bump(p, R_KEYWORD);
+			expr(p);
+			if (eat_kw(p, K_using)) for (;;) { expr(p); if (p->err || !eat_kind(p, T_COMMA)) break; }
+		} else query(p);
+		close_(p, n);
+		return;
+	}
+	if (!p->err && kind(p, 0) != T_SEMI && !at_end(p) && kw(p, 0) != K_end) expr(p);
+	close_(p, n);
+}
+/* execute x [into [strict] t] [using a, b] */
+static void pg_execute(P *p)
+{
+	size_t n = open_(p, N_EXEC);
+	bump(p, R_KEYWORD);
+	expr(p);
+	if (!p->err) pg_into(p);
+	if (!p->err && eat_kw(p, K_using)) for (;;) { expr(p); if (p->err || !eat_kind(p, T_COMMA)) break; }
+	close_(p, n);
+}
+/* raise [level] ['format' [, x ..]] | [sqlstate '..' | condition] [using option = x, ..] */
+static void pg_raise(P *p)
+{
+	static const char *const levels[] = { "debug", "log", "info", "notice", "warning", "exception" };
+	size_t n = open_(p, N_THROW);
+	bump(p, R_KEYWORD);
+	for (size_t i = 0; i < sizeof levels / sizeof *levels; i++) if (word_is(p, 0, levels[i])) { bump(p, R_KEYWORD); break; }
+	if (kind(p, 0) == T_STRING) {
+		primary(p);
+		while (!p->err && eat_kind(p, T_COMMA)) expr(p);
+	} else if (word_is(p, 0, "sqlstate")) { bump(p, R_KEYWORD); primary(p); }
+	else if (kind(p, 0) == T_WORD && !reserved(p, kw(p, 0))) bump(p, R_NAME);
+	if (!p->err && eat_kw(p, K_using)) for (;;) {
+		size_t a = open_(p, N_ASSIGN);
+		bump(p, R_KEYWORD);
+		if (!(eat_op(p, "=") || eat_op(p, ":="))) fail(p);
+		expr(p);
+		close_(p, a);
+		if (p->err || !eat_kind(p, T_COMMA)) break;
+	}
+	close_(p, n);
+}
+/* PostgreSQL: an assignment starts here: a name, its fields and subscripts, then := or = */
+static int assign_ahead(P *p)
+{
+	int n = 0;
+	if (!name_kind(kind(p, 0)) || (kind(p, 0) == T_WORD && reserved(p, kw(p, 0)))) return 0;
+	for (n = 1;; ) {
+		if (kind(p, n) == T_DOT && name_kind(kind(p, n + 1))) n += 2;
+		else if (kind(p, n) == T_LB) {
+			int d = 0;
+			do {
+				int k = kind(p, n++);
+				if (k < 0) return 0;
+				if (k == T_LB) d++; else if (k == T_RB) d--;
+			} while (d > 0);
+		} else break;
+	}
+	return op(p, n, ":=") || op(p, n, "=");
+}
+/* x := y, r.f := y, a[i] := y */
+static void pg_assign(P *p)
+{
+	size_t n = open_(p, N_SET);
+	size_t a = open_(p, N_ASSIGN);
+	dotted(p, R_NAME);
+	while (!p->err && kind(p, 0) == T_LB) {
+		bump(p, R_NONE);
+		expr(p);
+		if (eat_op(p, ":")) expr(p);
+		need_kind(p, T_RB);
+		if (kind(p, 0) == T_DOT) dotted(p, R_NAME);
+	}
+	if (!(eat_op(p, ":=") || eat_op(p, "="))) fail(p);
+	expr(p);
+	close_(p, a);
+	close_(p, n);
+}
+/* the options of a routine (returns t, language l, immutable, security definer,
+   set x = y, ..): an OPTION each */
+static int pg_option_start(P *p)
+{
+	static const char *const starts[] = { "returns", "language", "immutable", "stable", "volatile", "strict", "called",
+	                                      "security", "external", "leakproof", "not", "parallel", "cost", "rows", "support",
+	                                      "set", "window", "transform", "reset" };
+	if (kind(p, 0) != T_WORD) return 0;
+	if (kw(p, 0) == K_not && !word_is(p, 1, "leakproof")) return 0;
+	for (size_t i = 0; i < sizeof starts / sizeof *starts; i++) if (word_is(p, 0, starts[i])) return 1;
+	return 0;
+}
+/* a word of a routine option (called on null input, security definer, ..) */
+static int pg_option_word(P *p)
+{
+	static const char *const words[] = { "on", "null", "input", "definer", "invoker", "safe", "unsafe", "restricted",
+	                                     "for", "type", "to", "from", "current", "all" };
+	if (pg_option_start(p) || kw(p, 0) == K_not) return 1;
+	for (size_t i = 0; i < sizeof words / sizeof *words; i++) if (word_is(p, 0, words[i])) return 1;
+	return 0;
+}
+static void pg_option(P *p)
+{
+	size_t o = open_(p, N_OPTION);
+	if (!pg_option_start(p)) fail(p);   /* no option: a missing `;`, a statement after the body */
+	else if (word_is(p, 0, "returns") && kw(p, 1) == K_null && word_is(p, 2, "on") && kw(p, 3) == K_null && word_is(p, 4, "input")) {
+		for (int i = 0; i < 5; i++) bump(p, R_KEYWORD);   /* returns null on null input */
+	} else if (word_is(p, 0, "returns")) {
+		bump(p, R_KEYWORD);
+		if (word_is(p, 0, "setof")) bump(p, R_KEYWORD);
+		if (kw(p, 0) == K_table && kind(p, 1) == T_LP) { bump(p, R_KEYWORD); size_t c = open_(p, N_COLUMNS); paren_run(p); close_(p, c); }
+		else { size_t t = open_(p, N_TYPE); pg_type(p); close_(p, t); }
+	} else if (word_is(p, 0, "language")) {
+		bump(p, R_KEYWORD);
+		if (name_kind(kind(p, 0)) || kind(p, 0) == T_STRING) bump(p, R_NAME); else fail(p);
+	} else do {
+		int k = kind(p, 0), pw = last_kw(p);
+		if (k == T_LP) paren_run(p);
+		else bump(p, k == T_WORD && pg_option_word(p) && !(p->last && p->m->t[p->last - 1].kind == T_OP) && pw != K_to && pw != K_set
+		             ? R_KEYWORD : R_NONE);   /* set x = v, set x to v: x a setting, v a value */
+	} while (!p->err && !at_end(p) && kind(p, 0) != T_SEMI && kw(p, 0) != K_as && kind(p, 0) != T_DOLLAR && !pg_option_start(p));
+	close_(p, o);
+}
+/* ( [in|out|inout|variadic] [name] type [default x | = x], .. ) */
+static void pg_params(P *p)
+{
+	size_t n = open_(p, N_ROUTINE_PARAMS);
+	need_kind(p, T_LP);
+	while (!p->err && kind(p, 0) != T_RP && !at_end(p)) {
+		size_t r = open_(p, N_ROUTINE_PARAM);
+		if (kw(p, 0) == K_in || kw(p, 0) == K_out || word_is(p, 0, "inout") || kw(p, 0) == K_variadic) {
+			if (!(kind(p, 1) == T_COMMA || kind(p, 1) == T_RP)) bump(p, R_KEYWORD);   /* not a parameter named out */
+		}
+		int k1 = kind(p, 1);
+		if (name_kind(kind(p, 0)) && !(k1 == T_COMMA || k1 == T_RP || k1 == T_LP || k1 == T_LB || k1 == T_DOT || op(p, 1, "=")
+		                              || op(p, 1, "%") || kw(p, 1) == K_default || pg_type_words(p, 0)))
+			bump(p, R_NAME);
+		size_t t = open_(p, N_TYPE);
+		pg_type(p);
+		close_(p, t);
+		if (kw(p, 0) == K_default || op(p, 0, "=")) { bump(p, kw(p, 0) ? R_KEYWORD : R_NONE); expr(p); }
+		close_(p, r);
+		if (!eat_kind(p, T_COMMA)) break;
+	}
+	need_kind(p, T_RP);
+	close_(p, n);
+}
+static int pg_sql_body_ahead(P *p);
+static void pg_sql_body(P *p);
+/* create [or replace] function|procedure f(..) options as $$ .. $$ | as 'x' [, 'y'] [options] */
+static void pg_routine(P *p)
+{
+	size_t n = open_(p, N_ROUTINE);
+	bump(p, R_KEYWORD);
+	if (eat_kw(p, K_or)) { if (word_is(p, 0, "replace")) bump(p, R_KEYWORD); else fail(p); }
+	bump(p, R_KEYWORD);
+	dotted(p, R_NAME);
+	if (p->last && p->m->t[p->last - 1].kind != T_DOT) p->m->t[p->last - 1].role = R_FUNCTION;   /* f(..): no gap before its ( */
+	if (kind(p, 0) == T_LP) pg_params(p); else fail(p);
+	while (!p->err && !at_end(p) && kind(p, 0) != T_SEMI && kw(p, 0) != K_as && kind(p, 0) != T_DOLLAR && !pg_sql_body_ahead(p)) pg_option(p);
+	if (!p->err && pg_sql_body_ahead(p)) pg_sql_body(p);
+	else if (!p->err && eat_kw(p, K_as)) {
+		if (kind(p, 0) == T_DOLLAR) pg_body(p);
+		else if (kind(p, 0) == T_STRING) { bump(p, R_NONE); if (eat_kind(p, T_COMMA)) need_kind(p, T_STRING); }
+		else fail(p);
+	}
+	while (!p->err && !at_end(p) && kind(p, 0) != T_SEMI) pg_option(p);
+	close_(p, n);
+}
+/* a SQL-standard body: return x; begin atomic .. end */
+static int pg_sql_body_ahead(P *p) { return kw(p, 0) == K_return || (kw(p, 0) == K_begin && word_is(p, 1, "atomic")); }
+static void pg_sql_body(P *p)
+{
+	if (kw(p, 0) == K_return) {
+		size_t r = open_(p, N_RETURN);
+		bump(p, R_KEYWORD);
+		expr(p);
+		close_(p, r);
+		return;
+	}
+	size_t b = open_(p, N_BLOCK);
+	bump(p, R_KEYWORD); bump(p, R_KEYWORD);
+	p->body++;
+	list(p, K_end, 0);
+	p->body--;
+	need_kw(p, K_end);
+	close_(p, b);
+}
+/* do [language l] $$ .. $$ [language l] */
+static void pg_do(P *p)
+{
+	size_t n = open_(p, N_ROUTINE);
+	bump(p, R_KEYWORD);
+	if (word_is(p, 0, "language")) pg_option(p);
+	if (dollar_open(p, 0)) pg_body(p);
+	else if (kind(p, 0) == T_STRING) bump(p, R_NONE);
+	else fail(p);
+	if (!p->err && word_is(p, 0, "language")) pg_option(p);
+	close_(p, n);
+}
+/* the statements of PostgreSQL and PL/pgSQL; 0 when w starts none of them
+   (the T-SQL grammar goes on) */
+static int pg_statement(P *p, int w)
+{
+	if (assign_ahead(p)) { pg_assign(p); return 1; }
+	switch (w) {
+	case K_if: if_proc(p); return 1;
+	case K_case: case_proc(p); return 1;
+	case K_while: pg_while(p); return 1;
+	case K_loop: loop_proc(p); return 1;
+	case K_for: case K_foreach: pg_for(p); return 1;
+	case K_exit: case K_continue: pg_exit(p, w); return 1;
+	case K_return: pg_return(p); return 1;
+	case K_execute: pg_execute(p); return 1;
+	case K_call: call_(p); return 1;
+	case K_declare: if (p->body) pg_declare(p); else generic(p); return 1;
+	case K_begin:
+		if (p->body && !(kind(p, 1) == T_SEMI || kw(p, 1) == K_transaction || word_is(p, 1, "work") || word_is(p, 1, "isolation"))) pg_block(p);
+		else pg_transaction(p);
+		return 1;
+	case K_do:
+		if (!(dollar_open(p, 1) || word_is(p, 1, "language") || kind(p, 1) == T_STRING)) return 0;
+		pg_do(p);
+		return 1;
+	case K_null: case K_open: generic(p); return 1;
+	case K_create: case K_alter: {
+		int a = kw(p, 1) == K_or ? 3 : 1, what = kw(p, a);
+		if (w == K_create && (what == K_function || what == K_procedure)) pg_routine(p);
+		else if (w == K_create && what == K_view) routine_proc(p);
+		else generic(p);
+		return 1;
+	}
+	case K_exception:   /* a template: the block is in another template */
+		if (!p->tmpl) return 0;
+		{
+			size_t c = open_(p, N_CATCH);
+			bump(p, R_KEYWORD);
+			while (!p->err && kw(p, 0) == K_when) {
+				size_t h = open_(p, N_ELSE);
+				bump(p, R_KEYWORD);
+				pg_conditions(p);
+				if (!p->err && !open_end(p)) proc_body(p, K_then, K_when);
+				close_(p, h);
+			}
+			close_(p, c);
+		}
+		return 1;
+	case K_values: { size_t n = open_(p, N_QUERY_STMT); query(p); close_(p, n); return 1; }
+	case K_else: case K_elsif:   /* a template: the IF is in another template */
+		if (!p->tmpl) return 0;
+		{
+			p->want_end = K_if;
+			size_t n = open_(p, N_ELSE);
+			bump(p, R_KEYWORD);
+			if (w == K_elsif) { expr(p); if (!p->err && !open_end(p)) proc_body(p, K_then, K_else); }
+			else list(p, K_end, 0);
+			close_(p, n);
+		}
+		return 1;
+	}
+	if (word_is(p, 0, "perform")) { size_t n = open_(p, N_QUERY_STMT); query(p); close_(p, n); return 1; }
+	if (op(p, 0, "#") && kind(p, 1) == T_WORD && kind(p, 2) == T_WORD) {   /* #variable_conflict use_column */
+		size_t n = open_(p, N_GENERIC);
+		bump(p, R_NONE); bump(p, R_KEYWORD); bump(p, R_KEYWORD);
+		close_(p, n);
+		return 1;
+	}
+	if (word_is(p, 0, "raise")) { pg_raise(p); return 1; }
+	if (word_is(p, 0, "assert")) {
+		size_t n = open_(p, N_THROW);
+		bump(p, R_KEYWORD);
+		expr(p);
+		if (!p->err && eat_kind(p, T_COMMA)) expr(p);
+		close_(p, n);
+		return 1;
+	}
+	if (pg_starter(p, 0)) { generic(p); return 1; }   /* the SQL statements kept as written */
+	return 0;
+}
 static void statement_(P *p);
 /* a statement; inside it, a plain END closes (its constructs say otherwise) */
 static void statement(P *p)
@@ -1839,6 +2553,14 @@ static void statement_(P *p)
 		p->depth--;
 		return;
 	}
+	/* PostgreSQL: <<name>> */
+	if (PG(p) && op(p, 0, "<<") && name_kind(kind(p, 1)) && op(p, 2, ">>")) {
+		size_t n = open_(p, N_LABEL);
+		bump(p, R_KEYWORD); bump(p, R_NAME); bump(p, R_KEYWORD);   /* the brackets keyword: no gaps (tok.c), not shifts */
+		close_(p, n);
+		p->depth--;
+		return;
+	}
 	/* label: name: */
 	if ((k == T_WORD || k == T_QNAME) && op(p, 1, ":") && !reserved(p, w)) {
 		size_t n = open_(p, N_LABEL);
@@ -1848,7 +2570,7 @@ static void statement_(P *p)
 		return;
 	}
 	size_t start = p->m->nn;
-	if (!(PROCEDURAL(p) && proc_statement(p, w))) switch (w) {
+	if (!((DB2(p) && proc_statement(p, w)) || (PG(p) && pg_statement(p, w)))) switch (w) {
 	case K_select: { size_t n = open_(p, N_QUERY_STMT); query(p); close_(p, n); break; }
 	case K_with:
 		if (cte_ahead(p, 0)) {
@@ -1978,7 +2700,7 @@ static void stray_end(P *p)
 	size_t e = open_(p, N_ERROR);
 	bump(p, R_KEYWORD);
 	bump(p, R_KEYWORD);
-	if (kind(p, 0) == T_WORD && !reserved(p, kw(p, 0)) && !op(p, 1, ":") && !proc_starter(p, 0)) bump(p, R_NAME);
+	if (kind(p, 0) == T_WORD && !reserved(p, kw(p, 0)) && !op(p, 1, ":") && !dialect_starter(p, 0)) bump(p, R_NAME);
 	if (kind(p, 0) == T_SEMI) bump(p, R_NONE);
 	close_(p, e);
 	m->n[e].flags |= NF_ERROR;
@@ -1995,7 +2717,8 @@ static void list(P *p, int stop1, int stop2)
 			prev_mark = SIZE_MAX;
 			continue;
 		}
-		if ((stop1 && w == stop1) || (stop2 && w == stop2) || (stop2 == K_else && w == K_elseif) || (stop2 == K_when && w == K_else)) break;
+		if ((stop1 && w == stop1) || (stop2 && w == stop2) || (stop2 == K_else && (w == K_elseif || (PG(p) && w == K_elsif)))
+		    || (stop2 == K_when && w == K_else)) break;
 		if (!stop1 && w == K_end) break;   /* an END the caller does not expect: the caller fails */
 		size_t mark = p->m->nn, before = sig(p, 0), fmark = p->m->nf, nested_at = SIZE_MAX;
 		int depth = p->depth;
@@ -2032,7 +2755,7 @@ static void list(P *p, int stop1, int stop2)
 			m->nf = fmark;
 			p->pos = before, p->err = 0, p->depth = depth;
 			size_t e = open_(p, N_ERROR);
-			bump(p, R_NONE);
+			if (dollar_open(p, 0)) skip_body(p); else bump(p, R_NONE);
 			skip_rest(p, 1);
 			while (sig(p, 0) <= failed_at && !at_end(p)) bump(p, R_NONE);   /* always past where it failed */
 			close_(p, e);
@@ -2046,13 +2769,40 @@ static void list(P *p, int stop1, int stop2)
 
 int bm_parse(Bm *m)
 {
-	P p = { m, 0, 0, 0, 0, 0, (m->opts & BM_OPT_TEMPLATE) != 0, m->opts & BM_OPT_DIALECT, NULL, 0 };
+	P p = { m, 0, 0, 0, 0, 0, (m->opts & BM_OPT_TEMPLATE) != 0, m->opts & BM_OPT_DIALECT, NULL, 0,
+	        (m->opts & BM_OPT_TEMPLATE) && (m->opts & BM_OPT_DIALECT) == BM_OPT_PG };
 	m->nn = 0;
 	size_t f = open_(&p, N_FILE);
 	while (sig(&p, 0) < m->nt && !m->oom) {
 		size_t b = open_(&p, N_BATCH);
 		for (;;) {
 			list(&p, 0, 0);
+			if (PG(&p) && p.tmpl && kind(&p, 0) == T_DOLLAR) {   /* the end of a body another template opened */
+				size_t e = open_(&p, N_CLOSER);
+				bump(&p, R_NONE);
+				while (!p.err && !at_end(&p) && pg_option_start(&p)) pg_option(&p);
+				if (kind(&p, 0) == T_SEMI) bump(&p, R_NONE);
+				close_(&p, e);
+				if (p.err) p.err = 0;
+				continue;
+			}
+			if (PG(&p) && kind(&p, 0) == T_DOLLAR) {   /* a closing tag no body is open for */
+				size_t e = open_(&p, N_ERROR);
+				size_t at = sig(&p, 0);
+				bump(&p, R_NONE);
+				close_(&p, e);
+				m->n[e].flags |= NF_ERROR;
+				bm_finding_fix(m, m->t[at].s, BM_PARSE, "the end of a body that does not parse", "check the syntax of the routine it closes", -1, -1);
+				continue;
+			}
+			if (PG(&p) && !p.body && kw(&p, 0) == K_end) {   /* end [work | transaction]: a commit */
+				size_t e = open_(&p, N_TRAN);
+				bump(&p, R_KEYWORD);
+				if (kw(&p, 0) == K_transaction || word_is(&p, 0, "work")) bump(&p, R_KEYWORD);
+				if (kind(&p, 0) == T_SEMI) bump(&p, R_NONE);
+				close_(&p, e);
+				continue;
+			}
 			/* a stray END at the top: an error statement */
 			if (kw(&p, 0) == K_end && p.tmpl) {   /* the END of a block a previous template opened */
 				size_t e = open_(&p, N_CLOSER);

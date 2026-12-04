@@ -126,7 +126,7 @@ static int same_token(const Bm *m, size_t i, const Bm *v, size_t o)
 	int may = 0;
 	if (a->kind == T_VAR) may = an > 1 && as[1] == '@';
 	else if (a->kind == T_WORD) {
-		may = a->role == R_KEYWORD || bm_word(as, an) || bm_builtin_function(as, an) || bm_builtin_type(as, an);
+		may = a->role == R_KEYWORD || bm_known_in(bm_word(as, an), m->opts & BM_OPT_DIALECT) || bm_builtin_function(as, an) || bm_builtin_type_in(as, an, m->opts & BM_OPT_DIALECT);
 		if (!may && !(i && m->t[i - 1].kind == T_DOT) && !(i + 1 < m->nt && m->t[i + 1].kind == T_DOT))
 			for (size_t p = 0; p < m->nn && !may; p++)
 				may = m->n[p].kind == N_SET_OPTION && m->n[p].a <= i && i < m->n[p].z;
