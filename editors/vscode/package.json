@@ -1,0 +1,83 @@
+{
+  "name": "bombus",
+  "displayName": "Bombus",
+  "description": "Formats T-SQL in the Bombus code style and shows what is not in it (runs the bombus command).",
+  "version": "0.3.0",
+  "publisher": "local",
+  "private": true,
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Formatters",
+    "Linters"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:sql",
+    "onLanguage:oracle-sql",
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "configuration": {
+      "title": "Bombus",
+      "properties": {
+        "bombus.path": {
+          "type": "string",
+          "default": "",
+          "description": "The bombus command (a path, or a name on PATH). Empty: the one bundled with the extension."
+        },
+        "bombus.template": {
+          "type": "boolean",
+          "default": false,
+          "scope": "resource",
+          "description": "The files are code-generator templates ([PARAM] placeholders, pieces of statements): bombus -t."
+        },
+        "bombus.dialect": {
+          "type": "string",
+          "enum": [
+            "tsql",
+            "db2",
+            "pg"
+          ],
+          "enumDescriptions": [
+            "T-SQL (SQL Server)",
+            "Db2 for i SQL PL",
+            "PostgreSQL and PL/pgSQL"
+          ],
+          "default": "tsql",
+          "scope": "resource",
+          "description": "The SQL dialect of the files (set it per folder or workspace). The style is the T-SQL one wherever the dialects agree."
+        },
+        "bombus.diagnostics": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "description": "Show bombus's findings as problems while you edit."
+        },
+        "bombus.lint": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "description": "Also show what the formatter leaves to you (long lines, capitals in names, OR without brackets, ...)."
+        },
+        "bombus.languages": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "sql",
+            "oracle-sql"
+          ],
+          "description": "The language modes Bombus formats and checks (reload the window after a change). oracle-sql is there because Oracle SQL Developer claims .sql files."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "[sql]": {
+        "editor.defaultFormatter": "local.bombus"
+      }
+    }
+  }
+}

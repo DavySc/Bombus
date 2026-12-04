@@ -1,0 +1,77 @@
+/* Built-in function and type names of SQL Server, lowercase and sorted by
+   byte: the names the checker wants lowercase when the parser gave a word the
+   role of a function or a type (user functions and types keep their case). */
+#include <string.h>
+#include "bm.h"
+
+static const char *const functions[] = {
+	"abs", "acos", "ai_generate_chunks", "ai_generate_embeddings", "app_name", "approx_count_distinct",
+	"approx_percentile_cont", "approx_percentile_disc", "ascii", "asin", "atan", "atn2", "avg",
+	"base64_decode", "base64_encode", "binary_checksum", "bit_count", "cast", "ceiling", "char",
+	"charindex", "checksum", "checksum_agg", "choose", "coalesce", "col_length", "col_name",
+	"columnproperty", "compress", "concat", "concat_ws", "context_info", "convert", "cos", "cot", "count",
+	"count_big", "cume_dist", "current_timestamp", "current_user", "cursor_status", "datalength",
+	"date_bucket", "dateadd", "datediff", "datediff_big", "datefromparts", "datename", "datepart",
+	"datetime2fromparts", "datetimefromparts", "datetrunc", "day", "db_id", "db_name", "decompress",
+	"degrees", "dense_rank", "difference", "edit_distance", "edit_distance_similarity", "eomonth",
+	"error_line", "error_message", "error_number", "error_procedure", "error_severity", "error_state",
+	"exp", "file_id", "file_name", "first_value", "floor", "format", "formatmessage", "generate_series",
+	"get_bit", "getdate", "getutcdate", "greatest", "grouping", "grouping_id", "has_perms_by_name",
+	"hashbytes", "host_name", "ident_current", "identity", "iif", "is_member", "is_srvrolemember",
+	"isdate", "isjson", "isnull", "isnumeric", "jaro_winkler_distance", "jaro_winkler_similarity",
+	"json_array", "json_arrayagg", "json_modify", "json_object", "json_objectagg", "json_path_exists",
+	"json_query", "json_value", "lag", "last_value", "lead", "least", "left", "left_shift", "len", "log",
+	"log10", "lower", "ltrim", "max", "min", "month", "nchar", "newid", "newsequentialid", "ntile",
+	"nullif", "object_definition", "object_id", "object_name", "object_schema_name", "objectproperty",
+	"openjson", "openquery", "openrowset", "openxml", "original_login", "parse", "parsename", "patindex",
+	"percent_rank", "percentile_cont", "percentile_disc", "pi", "power", "product", "quotename",
+	"radians", "rand", "rank", "regexp_count", "regexp_instr", "regexp_like", "regexp_matches",
+	"regexp_replace", "regexp_split_to_table", "regexp_substr", "replace", "replicate", "reverse",
+	"right", "right_shift", "round", "row_number", "rowcount_big", "rtrim", "schema_id", "schema_name",
+	"scope_identity", "serverproperty", "session_context", "session_user", "set_bit", "sign", "sin",
+	"soundex", "space", "sqrt", "square", "stdev", "stdevp", "str", "string_agg", "string_escape",
+	"string_split", "stuff", "substring", "sum", "suser_name", "suser_sname", "switchoffset",
+	"sysdatetime", "sysdatetimeoffset", "system_user", "sysutcdatetime", "tan", "timefromparts",
+	"todatetimeoffset", "translate", "trigger_nestlevel", "trim", "try_cast", "try_convert", "try_parse",
+	"type_id", "type_name", "unicode", "unistr", "upper", "user", "user_id", "user_name", "var", "varp",
+	"vector_distance", "vector_norm", "vector_normalize", "vector_search", "vectorproperty", "xact_state",
+	"year",
+};
+
+static const char *const types[] = {
+	"bigint", "binary", "bit", "char", "cursor", "date", "datetime", "datetime2", "datetimeoffset",
+	"decimal", "double", "float", "geography", "geometry", "hierarchyid", "image", "int", "json", "money",
+	"nchar", "ntext", "numeric", "nvarchar", "precision", "real", "rowversion", "smalldatetime",
+	"smallint", "smallmoney", "sql_variant", "sysname", "table", "text", "time", "timestamp", "tinyint",
+	"uniqueidentifier", "varbinary", "varchar", "varying", "vector", "xml",
+};
+
+static int lower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
+
+static int find(const char *const *list, size_t count, const char *s, size_t n)
+{
+	size_t lo = 0, hi = count;
+	while (lo < hi) {
+		size_t mid = lo + (hi - lo) / 2, i = 0;
+		const char *w = list[mid];
+		int c = 0;
+		for (; i < n && w[i]; i++)
+			if ((c = lower((unsigned char)s[i]) - (unsigned char)w[i])) break;
+		if (!c) c = i < n ? 1 : w[i] ? -1 : 0;
+		if (!c) return 1;
+		if (c < 0) hi = mid;
+		else lo = mid + 1;
+	}
+	return 0;
+}
+
+int bm_builtin_function(const char *s, size_t n) { return find(functions, sizeof functions / sizeof *functions, s, n); }
+int bm_builtin_type(const char *s, size_t n) { return find(types, sizeof types / sizeof *types, s, n); }
+
+/* for the tests: the lists are sorted */
+int bm_builtins_sorted(void)
+{
+	for (size_t i = 1; i < sizeof functions / sizeof *functions; i++) if (strcmp(functions[i - 1], functions[i]) >= 0) return 0;
+	for (size_t i = 1; i < sizeof types / sizeof *types; i++) if (strcmp(types[i - 1], types[i]) >= 0) return 0;
+	return 1;
+}

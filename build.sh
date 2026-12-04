@@ -1,0 +1,59 @@
+#!/bin/sh
+# Builds the library's tools into build/ and runs the tests. CC defaults to
+# `zig cc` (Windows has no libc headers for plain clang here); on Linux,
+# CC=gcc or CC=clang work too. SAN=1 adds AddressSanitizer and
+# UndefinedBehaviorSanitizer (Linux).
+set -e
+cd "$(dirname "$0")"
+CC=${CC:-zig cc}
+FLAGS="-std=c17 -Wall -Wextra -Werror -O2 -g -Iinclude -Isrc"
+[ "${SAN:-0}" = 1 ] && FLAGS="$FLAGS -fsanitize=address,undefined -fno-omit-frame-pointer"
+mkdir -p build
+SRC="src/bm.c src/lex.c src/words.c src/parse.c src/builtins.c src/facts.c src/rel.c src/brk.c src/tok.c src/check.c src/print.c"
+$CC $FLAGS -o build/bmparse.exe tools/bmparse.c $SRC
+$CC $FLAGS -o build/test.exe tests/test.c $SRC
+$CC $FLAGS -o build/perturb.exe tools/perturb.c $SRC
+$CC $FLAGS -o build/bombus.exe tools/bombus.c $SRC
+$CC $FLAGS -o build/bench.exe tools/bench.c $SRC
+# the fuzzer: undefined behaviour traps (no sanitizer runtime needed, so it builds with zig cc on Windows)
+FUZZ_FLAGS=${FUZZ_FLAGS:--fsanitize=undefined -fsanitize-trap=undefined}
+$CC $FLAGS $FUZZ_FLAGS -o build/fuzz.exe tools/fuzz.c $SRC
+echo built build/bombus.exe build/bmparse.exe build/test.exe build/perturb.exe build/fuzz.exe
+build/test.exe
+if [ -d spec/golden ]; then
+# the golden files parse; the only failure is the doc's own syntax error (update, line 21)
+golden=$(ls spec/golden/*/*.sql | build/bmparse.exe --errors 2>&1 >/dev/null | tail -1)
+case "$golden" in
+	*"failed 2 ("*) echo "golden files: $golden" ;;
+	*) echo "golden files: unexpected: $golden"; exit 1 ;;
+esac
+# the checker against the golden files: .out clean, every changed hunk of .in reported
+if command -v python >/dev/null 2>&1; then python -I tests/golden.py build/bmparse.exe spec/golden; else echo "golden check: skipped (no python)"; fi
+# the normal-form test on the golden files: fmt(p(O)) = O for perturbations p
+perturb=$(ls spec/golden/*/*.sql | build/perturb.exe -n 50 -s 1 2>&1 | grep '^files')
+case "$perturb" in
+	*"failed 0") echo "golden perturbation: $perturb" ;;
+	*) echo "golden perturbation: $perturb"; exit 1 ;;
+esac
+# per-statement fallback: a forced failure keeps one statement, the rest is formatted
+keep=$(ls spec/golden/*/*.sql | build/perturb.exe -k -n 10 -s 1 2>&1 | grep '^files')
+case "$keep" in
+	*"more 0, the whole text 0;"*"bad 0") echo "golden fallback: $keep" ;;
+	*) echo "golden fallback: $keep"; exit 1 ;;
+esac
+# a short fuzz run on the golden files: no crash, the result formats to itself
+fuzz=$(ls spec/golden/*/*.sql | build/fuzz.exe -t -n 3000 -s 1 -o build 2>&1 | grep '^iterations')
+case "$fuzz" in
+	*"problems 0;"*) echo "golden fuzz: $fuzz" ;;
+	*) echo "golden fuzz: $fuzz"; exit 1 ;;
+esac
+else echo "golden checks: skipped (no spec/golden)"
+fi
+# the speed gate: no synthetic shape may grow worse than linear (shapes known to are listed, not failed)
+scale=$(build/bench.exe --scale | tail -1)
+case "$scale" in
+	*", 0 failing") echo "scale: $scale" ;;
+	*) build/bench.exe --scale; exit 1 ;;
+esac
+# the VS Code extension against a stub of the vscode API, running build/bombus.exe
+if command -v node >/dev/null 2>&1; then node editors/vscode/test.js "$PWD/build/bombus.exe" | tail -1; else echo "extension test: skipped (no node)"; fi

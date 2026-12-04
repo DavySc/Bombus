@@ -1,0 +1,132 @@
+// Bombus for VS Code: Format Document and Format Selection for SQL in the
+// Bombus code style, and bombus's findings as problems, by running the
+// bombus command: the one bundled in bin/ for this platform, or bombus.path.
+// No dependencies, no build step.
+const vscode = require('vscode');
+const { spawn } = require('child_process');
+const fs = require('fs');
+const path = require('path');
+
+// the bundled bombus for this platform, or undefined; Windows on Arm runs
+// the x64 one (it emulates x64, so the package carries no arm64 build)
+function bundled() {
+	const exe = process.platform === 'win32' ? 'bombus.exe' : 'bombus';
+	const names = [`${process.platform}-${process.arch}`, ...(process.platform === 'win32' ? ['win32-x64'] : [])];
+	const file = names.map(name => path.join(__dirname, 'bin', name, exe)).find(f => fs.existsSync(f));
+	if (!file) return undefined;
+	if (process.platform !== 'win32') { try { fs.chmodSync(file, 0o755); } catch { /* read-only install: run it as it is */ } }
+	return file;
+}
+
+// bombus.path when set, else the bundled one, else bombus on PATH
+function command(cfg) { return cfg.get('path') || bundled() || 'bombus'; }
+
+// runs bombus on text; resolves { code, out, err }
+function run(doc, args, text) {
+	const cfg = vscode.workspace.getConfiguration('bombus', doc.uri);
+	const dialect = cfg.get('dialect');
+	const all = [...(cfg.get('template') ? ['-t'] : []), ...(dialect && dialect !== 'tsql' ? ['--dialect', dialect] : []), ...args, '-'];
+	return new Promise((resolve, reject) => {
+		const p = spawn(command(cfg), all, { windowsHide: true });
+		const out = [], err = [];
+		p.stdout.on('data', d => out.push(d));
+		p.stderr.on('data', d => err.push(d));
+		p.on('error', reject);
+		p.on('close', code => resolve({ code, out: Buffer.concat(out).toString('utf8'), err: Buffer.concat(err).toString('utf8') }));
+		p.stdin.on('error', () => {});   // bombus exited early: its status says why
+		p.stdin.end(Buffer.from(text, 'utf8'));
+	});
+}
+
+// one replace of the part of the document that differs from text, so the
+// cursor and the rest of the document stay put
+function minimalEdit(doc, text) {
+	const old = doc.getText();
+	if (old === text) return [];
+	let a = 0, z = 0;
+	while (a < old.length && a < text.length && old[a] === text[a]) a++;
+	while (z < old.length - a && z < text.length - a && old[old.length - 1 - z] === text[text.length - 1 - z]) z++;
+	const range = new vscode.Range(doc.positionAt(a), doc.positionAt(old.length - z));
+	return [vscode.TextEdit.replace(range, text.slice(a, text.length - z))];
+}
+
+async function format(doc, range) {
+	const text = doc.getText(), args = ['-q'];
+	if (range) {
+		const a = Buffer.byteLength(text.slice(0, doc.offsetAt(range.start)), 'utf8');
+		const z = Buffer.byteLength(text.slice(0, doc.offsetAt(range.end)), 'utf8');
+		args.push('--range', `${a}:${z}`);
+	}
+	let r;
+	try { r = await run(doc, args, text); }
+	catch (e) { vscode.window.showErrorMessage(`Bombus: cannot run bombus (${e.message}); set bombus.path`); return []; }
+	if (r.code === 2) { vscode.window.showErrorMessage(`Bombus: ${r.err.trim()}`); return []; }
+	if (doc.getText() !== text) return [];   // changed while bombus ran
+	if (r.code === 1) vscode.window.setStatusBarMessage('Bombus: a statement was kept as written (see Problems)', 5000);
+	return minimalEdit(doc, r.out);
+}
+
+// ---- findings ----
+
+const LINT = new Set(['long', 'caps', 'or', 'declare', 'columns', 'comment']);
+const ERROR = new Set(['parse', 'unclosed', 'encoding', 'format']);
+
+// bombus's column counts code points; VS Code's counts UTF-16 units
+function character(line, col) {
+	let i = 0;
+	for (let k = 1; k < col && i < line.length; k++) i += line.codePointAt(i) > 0xffff ? 2 : 1;
+	return i;
+}
+
+const diagnostics = vscode.languages.createDiagnosticCollection('bombus');
+const timers = new Map();
+
+// the documents bombus handles: bombus.languages (Oracle SQL Developer
+// claims .sql files as oracle-sql, so the default has it too)
+function languages() { return vscode.workspace.getConfiguration('bombus').get('languages') || ['sql']; }
+function handles(doc) { return languages().includes(doc.languageId); }
+
+async function check(doc) {
+	const cfg = vscode.workspace.getConfiguration('bombus', doc.uri);
+	if (!handles(doc) || !cfg.get('diagnostics')) { diagnostics.delete(doc.uri); return; }
+	const version = doc.version;
+	let r;
+	try { r = await run(doc, ['--check', ...(cfg.get('lint') ? ['--lint'] : []), '--name', '-'], doc.getText()); }
+	catch { return; }
+	if (doc.isClosed || doc.version !== version) return;
+	const list = [];
+	for (const s of r.err.split(/\r?\n/)) {
+		const m = /^-:(\d+):(\d+): ([a-z]+): (.*)$/.exec(s);
+		if (!m || +m[1] > doc.lineCount) continue;
+		const line = doc.lineAt(+m[1] - 1), rule = m[3];
+		const at = new vscode.Position(line.lineNumber, character(line.text, +m[2]));
+		const range = doc.getWordRangeAtPosition(at) || new vscode.Range(at, at.translate(0, 1));
+		const sev = ERROR.has(rule) ? vscode.DiagnosticSeverity.Error : LINT.has(rule) ? vscode.DiagnosticSeverity.Warning : vscode.DiagnosticSeverity.Information;
+		const d = new vscode.Diagnostic(range, m[4], sev);
+		d.source = 'bombus', d.code = rule;
+		list.push(d);
+	}
+	diagnostics.set(doc.uri, list);
+}
+
+function later(doc) {
+	clearTimeout(timers.get(doc.uri.toString()));
+	timers.set(doc.uri.toString(), setTimeout(() => check(doc), 400));
+}
+
+function activate(context) {
+	const sql = languages().map(language => ({ language }));
+	context.subscriptions.push(
+		diagnostics,
+		vscode.languages.registerDocumentFormattingEditProvider(sql, { provideDocumentFormattingEdits: doc => format(doc) }),
+		vscode.languages.registerDocumentRangeFormattingEditProvider(sql, { provideDocumentRangeFormattingEdits: (doc, range) => format(doc, range) }),
+		vscode.workspace.onDidOpenTextDocument(check),
+		vscode.workspace.onDidSaveTextDocument(check),
+		vscode.workspace.onDidChangeTextDocument(e => { if (handles(e.document)) later(e.document); }),
+		vscode.workspace.onDidCloseTextDocument(doc => diagnostics.delete(doc.uri)),
+		vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('bombus')) vscode.workspace.textDocuments.forEach(check); }),
+	);
+	vscode.workspace.textDocuments.forEach(check);
+}
+
+module.exports = { activate, deactivate() {} };

@@ -1,0 +1,620 @@
+/* Unit tests: the word table, and parser cases (each a regression
+   case).  Exit status 0 when all pass. */
+#include <time.h>
+#include <stdio.h>
+#include <string.h>
+#include "bm.h"
+
+static int failures;
+#define CHECK(c, ...) do { if (!(c)) { failures++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+#define W(w, r) #w,
+static const char *const words[] = { WORDS };
+#undef W
+
+static void test_words(void)
+{
+	size_t n = sizeof words / sizeof *words;
+	for (size_t i = 0; i < n; i++) {
+		if (i) CHECK(strcmp(words[i - 1], words[i]) < 0, "word table not sorted at %s, %s", words[i - 1], words[i]);
+		CHECK(bm_word(words[i], strlen(words[i])) == (int)i + 1, "bm_word(%s)", words[i]);
+		char up[64];
+		size_t k = 0;
+		for (; words[i][k] && k < sizeof up - 1; k++) up[k] = (char)(words[i][k] >= 'a' && words[i][k] <= 'z' ? words[i][k] - 32 : words[i][k]);
+		CHECK(bm_word(up, k) == (int)i + 1, "bm_word(%.*s) ignores case", (int)k, up);
+	}
+	CHECK(bm_word("selec", 5) == 0 && bm_word("selects", 7) == 0 && bm_word("", 0) == 0, "near misses are no words");
+	CHECK(bm_reserved(K_select) && !bm_reserved(K_using) && !bm_reserved(K_precision), "reserved flags");
+}
+
+/* parses sql; the statement counts must match */
+static void parses(unsigned opts, const char *sql, size_t failed, const char *what)
+{
+	BmStats st;
+	BmFinding *f = NULL;
+	size_t nf = 0;
+	int r = bm_parse_stats(sql, strlen(sql), NULL, opts, &st, &f, &nf);
+	CHECK(r == 0, "%s: parse returned %d", what, r);
+	CHECK(st.failed == failed, "%s: %zu failed statements, expected %zu", what, st.failed, failed);
+	size_t parse_findings = 0;
+	for (size_t i = 0; i < nf; i++) parse_findings += f[i].rule == BM_PARSE;
+	CHECK(parse_findings == st.failed, "%s: %zu parse findings for %zu failed statements", what, parse_findings, st.failed);
+	bm_free_findings(NULL, f);
+}
+
+static void test_parser(void)
+{
+	/* method calls on values */
+	parses(0, "select x from @input_set.nodes('/rows/row') t(c)", 0, ".nodes() on a variable");
+	parses(0, "select stuff((select ', ' + c from t for xml path(''), type).value('.', 'nvarchar(max)'), 1, 2, '')", 0, ".value() on a subquery");
+	parses(0, "set @x.modify('delete /a')", 0, "set @x.method()");
+	/* a failed statement does not swallow the END of a block on its line */
+	parses(0, "create procedure p as\nbegin\n    if @x = 1 begin bad(1) return end\n    select 1\nend\n", 1, "a bad statement in a one-line block");
+	parses(0, "if @x = 1 begin bad(1) begin tran end\nselect 1\n", 1, "begin tran in the failed text opens no block");
+	/* merge: USING is no alias */
+	parses(0, "merge into target\nusing (select 1 a) as source on target.a = source.a\nwhen not matched then insert (a) values (source.a);", 0, "merge into target using");
+	/* predicates */
+	parses(0, "select 1 where a is distinct from b and c is not distinct from d", 0, "is [not] distinct from");
+	parses(0, "select trim('+' from x), trim(leading 'x' from y), trim(z)", 0, "trim(.. from ..)");
+	/* a bracketed subquery as an operand, and bracketed queries */
+	parses(0, "select round(((select max(x) from t) / 10) * 10, 0)", 0, "((select ..) / 10)");
+	parses(0, "select 1 where ((select 1) = 1)", 0, "((select ..) = 1)");
+	parses(0, "(select 1) union (select 2)", 0, "bracketed set operation");
+	parses(0, "select * from ((select 1 a) union (select 2)) d", 0, "bracketed set operation as a table");
+	parses(0, "select iif((select 1) is null, 0, 1)", 0, "(select ..) is null as an argument");
+	/* temporal tables, DROP .. IF EXISTS followed by IF */
+	parses(0, "select 1 from col for system_time as of @v d join t on t.a = d.a", 0, "for system_time as of");
+	parses(0, "drop table #a\ndrop table if exists #b\nif @x = 0\nbegin\n  set @y = 1\nend", 0, "drop table then if");
+	/* a binary constant continued with a backslash */
+	parses(0, "select 0x1f8b\\\n0000", 0, "binary constant over two lines");
+	parses(0, "select 0x1f8b\\\r\n0000", 0, "binary constant over two CRLF lines");
+	/* a reserved word SQL Server takes as a column name */
+	parses(0, "select precision, recall from t", 0, "precision as a column");
+	/* recovery: the ELSE and END of a CASE do not end the failed statement */
+	parses(0, "select @a = case\n    when 1 = 1 then f(\n    else ''\nend\nselect 1", 1, "one failure inside a case");
+	/* recovery: a mid-line failure takes the statement before it on the line, but
+	   never an ERROR (that looped forever on a template footer) */
+	parses(0, "update t set a = 1 where t.type_of table = 0\nselect 1", 1, "a statement ending early fails as a whole");
+	parses(BM_OPT_TEMPLATE, "((null), (null))\n) n (a, b)\nselect 1", 3, "failures after a failure end");
+	/* unclosed blocks, each failing inside the one before: each is parsed once
+	   (a failed statement is not parsed again), not once per enclosing block;
+	   600 is past the depth limit, where a failure is kept as well */
+	{
+		static char sql[600 * 32];
+		size_t n = 0;
+		for (int block = 0; block < 600; block++) n += (size_t)snprintf(sql + n, sizeof sql - n, "begin\n    select 1 x y;\n");
+		BmStats st;
+		BmFinding *f = NULL;
+		size_t nf = 0;
+		clock_t start = clock();
+		int r = bm_parse_stats(sql, n, NULL, 0, &st, &f, &nf);
+		double seconds = (double)(clock() - start) / CLOCKS_PER_SEC;
+		CHECK(r == 0 && st.failed > 0, "600 unclosed blocks: parse returned %d, %zu failed", r, st.failed);
+		CHECK(seconds < 1, "600 unclosed blocks took %.2f s", seconds);
+		bm_free_findings(NULL, f);
+	}
+	/* NUL bytes: an encoding finding */
+	{
+		static const char sql[] = "s\0e\0l\0";
+		BmStats st;
+		BmFinding *f = NULL;
+		size_t nf = 0, enc = 0;
+		bm_parse_stats(sql, sizeof sql - 1, NULL, 0, &st, &f, &nf);
+		for (size_t i = 0; i < nf; i++) enc += f[i].rule == BM_ENCODING;
+		CHECK(enc == 1, "one encoding finding for NUL bytes, got %zu", enc);
+		bm_free_findings(NULL, f);
+	}
+	/* templates: pieces are statements with BM_OPT_TEMPLATE, errors without */
+	static const char *const pieces[] = {
+		"join tab t on t.model_id = t1.model_id\nleft join col c on c.tab_id = t.tab_id",
+		"where t1.model_id = @model_id\n  and t1.branch_id = @branch_id",
+		"and t1.show = 1",
+		"union\nselect 1",
+		"union all",
+		"cross apply (select 1 a) x",
+		"if @variant_id = 'new_object'\nbegin\n    select 1",
+		"if @a is not null",
+		"end",
+		"    end\nend",
+		"end try\nbegin catch\n    throw;\nend catch",
+		"begin try\n    select 1",
+		"else\nbegin\n    select 2\nend",
+		"order by a, b",
+	};
+	for (size_t i = 0; i < sizeof pieces / sizeof *pieces; i++) {
+		parses(BM_OPT_TEMPLATE, pieces[i], 0, pieces[i]);
+		BmStats st;
+		bm_parse_stats(pieces[i], strlen(pieces[i]), NULL, 0, &st, NULL, NULL);
+		CHECK(st.failed > 0, "without BM_OPT_TEMPLATE, a piece fails: %s", pieces[i]);
+	}
+}
+
+/* the layout findings (lint left out) of sql must be `expect`: "line:rule" items
+   joined by spaces, in text order; "" for none */
+static void checks(unsigned opts, const char *sql, const char *expect, const char *what)
+{
+	BmFinding *f = NULL;
+	size_t nf = 0;
+	BmCheckStats st;
+	int r = bm_check(sql, strlen(sql), NULL, opts, &f, &nf, &st);
+	CHECK(r == 0, "%s: check returned %d", what, r);
+	char got[1024] = "", detail[4096] = "";
+	size_t gl = 0, dl = 0;
+	for (size_t i = 0; i < nf; i++) {
+		if (bm_rule_is_lint(f[i].rule)) continue;
+		size_t line = 1;
+		for (size_t b = 0; b < f[i].at; b++) line += sql[b] == '\n';
+		gl += snprintf(got + gl, gl < sizeof got ? sizeof got - gl : 0, "%s%zu:%s", gl ? " " : "", line, bm_rule_name(f[i].rule));
+		dl += snprintf(detail + dl, dl < sizeof detail ? sizeof detail - dl : 0, "\n    %zu: %s", line, f[i].msg);
+		if (gl >= sizeof got || dl >= sizeof detail) break;
+	}
+	CHECK(!strcmp(got, expect), "%s: findings [%s], expected [%s]%s", what, got, expect, detail);
+	bm_free_findings(NULL, f);
+}
+
+/* sql formats to expect, verified (no BM_FORMAT finding) */
+static void formats(unsigned opts, const char *sql, const char *expect, const char *what)
+{
+	char *out = NULL, exp[8192];
+	size_t n = 0, nf = 0;
+	BmFinding *f = NULL;
+	snprintf(exp, sizeof exp, "%s", expect);   /* expect may be replace()'s buffer, as sql may */
+	int r = bm_format(sql, strlen(sql), NULL, opts, &out, &n, &f, &nf);
+	CHECK(r == 0, "%s: format returned %d", what, r);
+	for (size_t i = 0; i < nf; i++) CHECK(f[i].rule != BM_FORMAT, "%s: not formatted: %s", what, f[i].msg);
+	CHECK(n == strlen(exp) && !memcmp(out, exp, n), "%s: formatted\n%.*s\nexpected\n%s", what, (int)n, out, exp);
+	bm_free_findings(NULL, f);
+	bm_free_text(NULL, out);
+}
+
+/* text with the first `from` replaced by `to` */
+static const char *replace(const char *text, const char *from, const char *to)
+{
+	static char out[8192];
+	const char *p = strstr(text, from);
+	if (!p) { failures++; printf("FAIL replace: '%s' not in the base text\n", from); return text; }
+	snprintf(out, sizeof out, "%.*s%s%s", (int)(p - text), text, to, p + strlen(from));
+	return out;
+}
+
+static void test_checker(void)
+{
+	/* a clean text; every mutation below breaks exactly one rule */
+	static const char base[] =
+		"declare @a int = 1,\n"
+		"        @b int = 2;\n"
+		"declare\n"
+		"    @c int,\n"
+		"    @d int;\n"
+		"\n"
+		"select\n"
+		"    t.a,\n"
+		"    t.b,\n"
+		"    case\n"
+		"        when t.a = 1 then 'one'\n"
+		"        when t.a = 2 then 'two'\n"
+		"        else 'more'\n"
+		"    end as c,\n"
+		"    case t.b when 1 then 'x' else 'y' end as d\n"
+		"from t\n"
+		"join u\n"
+		"  on u.a = t.a\n"
+		" and u.b = 1\n"
+		"where t.a = @a\n"
+		"  and exists (\n"
+		"    select 1\n"
+		"    from v\n"
+		"    where v.a = t.a\n"
+		"    )\n"
+		"order by t.a;\n"
+		"\n"
+		"if @a = 1\n"
+		"begin\n"
+		"    update t\n"
+		"    set a = 1,\n"
+		"        b = 2\n"
+		"    where a = 0;\n"
+		"end\n"
+		"else\n"
+		"    exec p\n"
+		"        @x = 1,\n"
+		"        @y = 2;\n";
+	checks(0, base, "", "the base text");
+	struct { const char *from, *to, *expect; } mutations[] = {
+		{ "    from v\n", "     from v\n", "23:indent" },                              /* shift a line */
+		{ "        b = 2\n", "         b = 2\n", "32:indent" },
+		{ "    @d int;\n", "        @d int;\n", "5:indent" },                         /* declare alone: +4 */
+		{ "        @b int", "         @b int", "2:indent" },
+		{ "    )\norder", "      )\norder", "25:indent" },
+		{ "    select 1\n    from v\n    where v.a = t.a\n", "      select 1\n      from v\n      where v.a = t.a\n", "22:indent" }, /* and ... (: clause + 4 */
+		{ "    t.a,\n    t.b,", "    t.a, t.b,", "8:break" },                      /* join two items */
+		{ "select\n    t.a,", "select t.a,", "7:break" },                          /* select not alone */
+		{ "    t.a,\n    t.b,", "    t.a\n    , t.b,", "9:break" },                 /* leading comma */
+		{ "when t.a = 2 then 'two'", "when t.a = 2\n        then 'two'", "13:break" }, /* then unlike the first */
+		{ "case t.b when 1 then 'x' else 'y' end", "case t.b\n        when 1\n        then 'x' else 'y' end", "17:break 17:break 17:break" },
+		{ "where t.a = @a", "where\n    t.a = @a", "21:break" },                    /* first condition */
+		{ "from t\njoin", "from t join", "16:break 17:indent" },                     /* join on the from line; its on follows the join */
+		{ "set a = 1,", "set\n        a = 1,", "32:break" },                      /* set first */
+		{ "    exec p\n        @x = 1,", "    exec p @x = 1,", "36:break" },
+		{ "where t.a = @a", "where t.a  = @a", "20:space" },                       /* double a gap */
+		{ "exists (", "exists(", "21:space" },
+		{ "from t\n", "FROM t\n", "16:case" },
+		{ "    update t\n", "    update t \n", "30:whitespace" },
+		{ "\nif @a", "\n\nif @a", "29:blank" },
+		{ "begin\n    update", "begin\n\n    update", "31:blank" },
+	};
+	for (size_t i = 0; i < sizeof mutations / sizeof *mutations; i++) {
+		char what[64];
+		snprintf(what, sizeof what, "mutation %zu", i + 1);
+		checks(0, replace(base, mutations[i].from, mutations[i].to), mutations[i].expect, what);
+		/* the formatter undoes it, except where the mutation is an author's choice */
+		char mutated[8192];
+		snprintf(mutated, sizeof mutated, "%s", replace(base, mutations[i].from, mutations[i].to));
+		if (i == 10) formats(0, mutated, replace(base, mutations[i].from, "case t.b\n        when 1 then 'x'\n        else 'y'\n    end"), what);
+		else formats(0, mutated, base, what);
+	}
+	formats(0, base, base, "the base text");
+	/* review regressions (2026-12-04) */
+	formats(0, "create table dbo.T (Id int, constraint FK_T foreign key (Id) references dbo.Parent (Id) on delete set NULL, Name varchar(10))\n",
+	        "create table dbo.T (Id int, constraint FK_T foreign key (Id) references dbo.Parent (Id) on delete set null, Name varchar(10))\n",
+	        "DDL: a name after set keeps its case");
+	formats(0, "SET IDENTITY_INSERT dbo.MyTable ON\nSET NOCOUNT ON\n", "set identity_insert dbo.MyTable on\nset nocount on\n", "set options: the table keeps its case");
+	formats(0, "ALTER TABLE dbo.Foo SET (SYSTEM_VERSIONING = ON (HISTORY_TABLE = dbo.FooHistory))\n",
+	        "alter table dbo.Foo set (SYSTEM_VERSIONING = on (HISTORY_TABLE = dbo.FooHistory))\n", "DDL options keep their case");
+	formats(0, "select a\nfrom t\nwhere x = 1 and\n      y = 2 and\n   z = 3\n", "select a\nfrom t\nwhere x = 1\n  and y = 2\n  and z = 3\n", "a trailing and moves to the next line");
+	formats(0, "select a\nfrom t\nwhere x = 1 and\n    (y = 2 or z = 3)\n", "select a\nfrom t\nwhere x = 1\n  and (y = 2 or z = 3)\n", "a trailing and before brackets");
+	formats(0, "select a\nfrom t\nwhere x = 1\n   and y = dbo.f(\n   a,\n   b\n)\n",
+	        "select a\nfrom t\nwhere x = 1\n  and y = dbo.f(\n      a,\n      b\n  )\n", "a call's ( ending its line: the arguments at the line + 4, ) under the line");
+	formats(0, "select replace(\n  dbo.f(\n  a, b\n  ),\n  'x', 'y'\n  ) as c\nfrom t\n",
+	        "select replace(\n    dbo.f(\n        a, b\n    ),\n    'x', 'y'\n) as c\nfrom t\n", "nested calls ending their lines");
+	formats(0, "select a\nfrom t\n      ; -- note\nselect b\n", "select a\nfrom t; -- note\nselect b\n", "a ; before a comment is not glued");
+	formats(0, "select - -1\n", "select - -1\n", "- -1 is not a comment");
+	formats(0, "if @x = 1\tset nocount on\n", "if @x = 1 set nocount on\n", "the gap before a generic statement");
+	formats(0, "select a\nfrom t\nwhere x\n/* l1\n l2 */\n= 1\n", "select a\nfrom t\nwhere x\n/* l1\n l2 */\n= 1\n", "a multi-line comment keeps its break");
+	/* forms the author may choose */
+	checks(0, "select a\nfrom t\nwhere exists (\n    select 1\n    from v\n)\n", "", "eol paren: ) under the line");
+	checks(0, "select a\nfrom t\nwhere a = 1\n  and exists (\n    select 1\n    from v\n    )\n", "", "and ... (: ) under the query");
+	checks(0, "select a\nfrom t\nwhere a = 1\n  and exists (\n    select 1\n    from v\n  )\n", "7:indent", "and ... (: ) under the and");
+	checks(0, "if @a = 1\nbegin\n    select 1\n-- done\nend\n", "", "a comment before end, like the end");
+	checks(0, "if @a = 1\nbegin\n    select 1\n    -- done\nend\n", "4:indent", "a comment before end, like the body");
+	checks(0, "select case @a\n           when 0 -- zero\n           then 1\n       end\n", "", "then after a line comment");
+	checks(0, "select a\nfrom t\nunion all select 1\n", "3:break", "union all select over more lines");
+	checks(0, "select a from t union all select 1\n", "", "union on one line");
+	/* tokens that span lines: line breaks inside a string count */
+	checks(0, "select\n    'a\nb',\n    x\nfrom t\n", "", "a multi-line string item");
+	checks(0, "select\n    'a\nb', x\nfrom t\n", "3:break", "an item after a multi-line string");
+	checks(0, "select 'a\nb' from t\n", "2:break", "a select spanning lines through a string");
+	/* order by: the span of its own query, not of the statement */
+	checks(0, "with x as (\n    select 1 as a\n)\nselect a from x order by a\n", "", "order by after a cte, on its query's line");
+	checks(0, "insert into t (a)\nselect a from s order by a\n", "", "order by of an insert's query, on its line");
+	checks(0, "select a\nfrom s order by a\n", "2:break", "order by of a query over more lines");
+	/* line breaks the style does not call for (wraps stay the author's choice) */
+	checks(0, "select a\nfrom\nt\n", "3:break", "from, then its table on the next line");
+	checks(0, "delete\nfrom t\nwhere a = 1\n", "2:break", "delete, then from on the next line");
+	checks(0, "select a\nfrom t\nwhere a\n= 1\n", "4:break", "a break before a comparison");
+	checks(0, "select\n    x\n    as c\nfrom t\n", "3:break", "as alone before its alias");
+	checks(0, "select\n    s.\n    a\nfrom s\n", "3:break", "a dotted name split");
+	checks(0, "select 1\n;\n", "2:break", "a ; alone");
+	checks(0, "select\n    x\n    , y\nfrom t\n", "3:break", "a leading comma");
+	checks(0, ";with x as (select 1 a)\nselect a from x\n", "", ";with");
+	checks(0, "begin try\n    select 1\nend try\nbegin catch\n    ; -- rethrow\n    throw;\nend catch\n", "", "a ; before throw");
+	checks(0, "set @x =\n    concat('a', 'b')\n", "", "a wrap after an assignment");
+	checks(0, "select\n    'a' +\n    'b' as c,\n    f(1,\n      2) as d\nfrom t\n", "", "wraps at an operator and a comma");
+	checks(0, "select\n    sum(a)\n    over (partition by b\n          order by c) as s\nfrom t\n", "3:break", "over on its own line");
+	checks(0, "create procedure p\n(\n   @a int\n)\nas\nbegin\n    return\n        1\nend\n", "", "a procedure header; a value after return");
+	/* template parameter lines keep their boundaries */
+	checks(BM_OPT_TEMPLATE, "select a\nfrom t\nwhere\n[COND]\n", "", "where before a parameter line");
+	checks(BM_OPT_TEMPLATE, "select a\nfrom t [JOIN]\nwhere a = 1\n", "", "a parameter after a clause");
+	checks(BM_OPT_TEMPLATE, "select\n    t.a, [COL]\nfrom t\n", "", "a list item on a parameter line");
+}
+
+/* per-statement fallback, through the test hook: a failure at the token
+   fail_me while it is formatted (sticky: also while it is kept as written) */
+static int sticky;
+static size_t fail_at_marker(void *ctx, const Bm *v)
+{
+	(void)ctx;
+	for (size_t t = 0; t < v->nt; t++)
+		if (v->t[t].e - v->t[t].s == 7 && !memcmp(v->src + v->t[t].s, "fail_me", 7) && (sticky || !v->keep || !v->keep[t])) return t;
+	return SIZE_MAX;
+}
+static void falls_back(const char *sql, const char *expect, size_t kept, const char *what)
+{
+	char *out = NULL;
+	size_t n = 0, nf = 0, nformat = 0, at = 0;
+	BmFinding *f = NULL;
+	BmTest test = { fail_at_marker, NULL, 0, 0, { 0 }, { 0 } };
+	int r = bm_format_test(sql, strlen(sql), NULL, 0, &out, &n, &f, &nf, &test);
+	CHECK(r == 0, "%s: format returned %d", what, r);
+	for (size_t i = 0; i < nf; i++) if (f[i].rule == BM_FORMAT) nformat++, at = f[i].at;
+	CHECK(nformat == 1, "%s: %zu format findings", what, nformat);
+	CHECK(n == strlen(expect) && !memcmp(out, expect, n), "%s: formatted\n%.*s\nexpected\n%s", what, (int)n, out, expect);
+	CHECK(at == kept, "%s: the format finding at %zu, expected %zu", what, at, kept);
+	bm_free_findings(NULL, f);
+	bm_free_text(NULL, out);
+}
+static void test_fallback(void)
+{
+	const char *in = "SELECT a\nFROM t\nif @x = 1\nbegin\n  SELECT fail_me  FROM  t\n    SELECT b FROM t\nend\n";
+	const char *kept = "select a\nfrom t\nif @x = 1\nbegin\n    SELECT fail_me  FROM  t\n    select b from t\nend\n";
+	falls_back(in, kept, (size_t)(strstr(kept, "SELECT fail_me") - kept), "a failing statement is kept as written, moved as a whole");
+	sticky = 1;
+	falls_back(in, in, (size_t)(strstr(in, "fail_me") - in), "a failure inside every statement keeps the text");
+	sticky = 0;
+	formats(0, "begin\nselect  1;\nraiseerror('x', 16,\n  1)\n      select  2\nend\n",
+	        "begin\n    select 1;\n    raiseerror('x', 16,\n      1)\n    select 2\nend\n", "an unparsed statement moves as a whole, the next is placed");
+	formats(0, "begin\nif @a = 1 begin raiseerror('x',\n  16) end\nend\n",
+	        "begin\n    if @a = 1 begin raiseerror('x',\n      16) end\nend\n", "a kept range starting mid-line moves with its line");
+	formats(0, "select 1;\n        raiseerror('x',\n  16)\n", "select 1;\nraiseerror('x',\n16)\n", "no line moves before column 0");
+}
+
+/* the edit for the tokens starting in [a, z) of sql: sql with it applied */
+static void edits(const char *sql, size_t a, size_t z, const char *expect, const char *what)
+{
+	size_t len = strlen(sql), n, nf, oa, oz;
+	char *out, got[512];
+	BmFinding *f;
+	CHECK(bm_format(sql, len, NULL, 0, &out, &n, &f, &nf) == 0, "%s: format", what);
+	bm_free_findings(NULL, f);
+	CHECK(bm_edit(sql, len, out, n, NULL, 0, &a, &z, &oa, &oz) == 0, "%s: edit", what);
+	snprintf(got, sizeof got, "%.*s%.*s%s", (int)a, sql, (int)(oz - oa), out + oa, sql + z);
+	CHECK(!strcmp(got, expect), "%s: got\n%s\nexpected\n%s", what, got, expect);
+	bm_free_text(NULL, out);
+}
+
+static void spans(const char *sql, const char *expect, const char *what)
+{
+	size_t (*s)[2], n;
+	char got[512] = "";
+	CHECK(bm_statements(sql, strlen(sql), NULL, 0, &s, &n) == 0, "%s: statements", what);
+	for (size_t i = 0; i < n; i++)
+		snprintf(got + strlen(got), sizeof got - strlen(got), "%s%.*s", i ? "|" : "", (int)(s[i][1] - s[i][0]), sql + s[i][0]);
+	CHECK(!strcmp(got, expect), "%s: got [%s], expected [%s]", what, got, expect);
+	bm_free_spans(NULL, s);
+}
+
+static void test_editor(void)
+{
+	const char *two = "SELECT a  FROM t\nSELECT  b FROM u\n";
+	edits(two, 0, strlen(two), "select a from t\nselect b from u\n", "all of it");
+	edits(two, 17, 18, "SELECT a  FROM t\nselect  b FROM u\n", "one token: its word");
+	edits(two, 17, strlen(two), "SELECT a  FROM t\nselect b from u\n", "the second statement");
+	edits(two, 0, 16, "select a from t\nSELECT  b FROM u\n", "the first statement");
+	edits(two, 5, 7, "SELECT a  FROM t\nSELECT  b FROM u\n", "no token starts in the range");
+	edits("select 1  ", 0, 10, "select 1", "the tail with the range at the end");
+	edits("select 1  ", 0, 8, "select 1  ", "no tail before the end");
+	spans("if @a = 1\nbegin\n    select 1\n    update t set a = 1\nend\nelse\n    print 'x'\ndeclare c cursor for select 1 from t\n",
+	      "select 1|update t set a = 1|print 'x'|declare c cursor for select 1 from t", "leaves of the compound statements, a cursor whole");
+	spans("", "", "no statements");
+}
+
+/* Db2 for i (BM_OPT_DB2): the T-SQL style read in SQL PL */
+static void test_dialects(void)
+{
+	const char *messy =
+		"CREATE PROCEDURE p (IN a INT)\n"
+		"LANGUAGE SQL SPECIFIC p1\n"
+		"BEGIN\n"
+		"DECLARE x INT DEFAULT 0;\n"
+		"DECLARE CONTINUE HANDLER FOR SQLEXCEPTION\n"
+		"BEGIN\n"
+		"SET x = -1;\n"
+		"END;\n"
+		"IF a = 1\n"
+		"   AND x = 0 THEN\n"
+		"SET x = 1;\n"
+		"ELSEIF a = 2 THEN\n"
+		"SET x = 2;\n"
+		"ELSE\n"
+		"SET x = 3;\n"
+		"END IF;\n"
+		"FOR r AS c1 CURSOR FOR SELECT a FROM t DO\n"
+		"CALL q(r.a);\n"
+		"END FOR;\n"
+		"l1: LOOP\n"
+		"LEAVE l1;\n"
+		"END LOOP l1;\n"
+		"REPEAT\n"
+		"SET x = x + 1;\n"
+		"UNTIL x > 10\n"
+		"END REPEAT;\n"
+		"SELECT a INTO x FROM t FETCH FIRST 1 ROW ONLY WITH UR;\n"
+		"END\n";
+	const char *tidy =
+		"create procedure p (in a int)\n"
+		"language sql\n"
+		"specific p1\n"
+		"begin\n"
+		"    declare x int default 0;\n"
+		"    declare continue handler for sqlexception\n"
+		"    begin\n"
+		"        set x = -1;\n"
+		"    end;\n"
+		"    if a = 1\n"
+		"    and x = 0\n"
+		"    then\n"
+		"        set x = 1;\n"
+		"    elseif a = 2 then\n"
+		"        set x = 2;\n"
+		"    else\n"
+		"        set x = 3;\n"
+		"    end if;\n"
+		"    for r as c1 cursor for select a from t do\n"
+		"        call q(r.a);\n"
+		"    end for;\n"
+		"    l1: loop\n"
+		"        leave l1;\n"
+		"    end loop l1;\n"
+		"    repeat\n"
+		"        set x = x + 1;\n"
+		"    until x > 10\n"
+		"    end repeat;\n"
+		"    select a into x from t fetch first 1 row only with ur;\n"
+		"end\n";
+	formats(BM_OPT_DB2, messy, tidy, "a Db2 procedure");
+	formats(BM_OPT_DB2, tidy, tidy, "a Db2 procedure in style");
+	static const char *const db2[] = {
+		"while x < 10 do\n    set x = x + 1;\nend while;\n",
+		"for v as select a from t do\n    call q(v.a);\nend for;\n",
+		"signal sqlstate '75001' set message_text = 'no';\n",
+		"declare c1 cursor with hold for select a from t;\n",
+		"set (a, b) = (select a, b from t);\n",
+		"select a from final table (insert into t (a) values (1));\n",
+		"select a from t where d > current date - 3 days;\n",
+		"select a concat b, x'00' from t;\n",
+		"begin not atomic\n    iterate l1;\nend;\n",
+		"get diagnostics x = row_count;\n",
+	};
+	for (size_t i = 0; i < sizeof db2 / sizeof *db2; i++) parses(BM_OPT_DB2, db2[i], 0, db2[i]);
+	parses(BM_OPT_DB2,
+		"begin\n"
+		"  if x = = 1 then\n"
+		"    set y = 1;\n"
+		"    set z = 2;\n"
+		"  else\n"
+		"    set y = 3;\n"
+		"  end if;\n"
+		"  set w = 4;\n"
+		"end\n",
+		1, "a bad if condition: the if alone fails, its block stays");
+	parses(BM_OPT_DB2,
+		"l1: begin\n"
+		"  declare c cursor for select a from t;\n"
+		"  set y = 1;\n"
+		"end l1;\n",
+		0, "a labelled begin .. end label");
+	parses(BM_OPT_DB2,
+		"begin\n"
+		"  case v\n"
+		"    when 1 then set a = 1;\n"
+		"    else set a = 2;\n"
+		"  end case;\n"
+		"  set b = 1;\n"
+		"end\n",
+		0, "a simple case statement");
+	parses(BM_OPT_DB2,
+		"begin\n"
+		"  set v = 1;\n"
+		"  case\n"
+		"    when v = 1 then set a = 1;\n"
+		"    else set a = 2;\n"
+		"  end case;\n"
+		"  set b = 1;\n"
+		"end;\n",
+		0, "a searched case statement");
+	parses(BM_OPT_DB2,
+		"create procedure lib.p (in a int)\n"
+		"language rpgle\n"
+		"external name 'LIB/PGM'\n"
+		"parameter style general;\n"
+		"create procedure lib.q ()\n"
+		"language sql\n"
+		"begin\n"
+		"  set x = 1;\n"
+		"end;\n",
+		0, "an external procedure ends at its ;");
+	parses(BM_OPT_DB2,
+		"create trigger lib.trg after insert on lib.t\n"
+		"referencing new as n\n"
+		"for each row mode db2sql\n"
+		"insert into lib.LOG_T values (n.a);\n",
+		0, "a trigger whose body is one statement");
+	parses(BM_OPT_DB2,
+		"begin\n"
+		"  set x = coalesce(a,, b);\n"
+		"  set y = upper(a b);\n"
+		"  call p(a => 1);\n"
+		"end\n",
+		2, "typos in arguments fail; name => value does not");
+	parses(BM_OPT_DB2,
+		"begin\n"
+		"    set x = 1;\n"
+		"    end if;\n"
+		"    set y = 2;\n"
+		"end\n",
+		1, "an end if with no if open: an error of its own");
+	formats(BM_OPT_DB2,
+		"BEGIN\n"
+		"CASE\n"
+		"WHEN v = 1 THEN\n"
+		"SET a = 1;\n"
+		"WHEN v = 2 THEN SET a = 2;\n"
+		"ELSE\n"
+		"SET a = 3;\n"
+		"END CASE;\n"
+		"l1: BEGIN\n"
+		"SET b = 1;\n"
+		"END l1;\n"
+		"REPEAT SET i = i + 1; UNTIL i > 5 END REPEAT;\n"
+		"END\n",
+		"begin\n"
+		"    case\n"
+		"        when v = 1 then\n"
+		"            set a = 1;\n"
+		"        when v = 2 then set a = 2;\n"
+		"        else\n"
+		"            set a = 3;\n"
+		"    end case;\n"
+		"    l1: begin\n"
+		"        set b = 1;\n"
+		"    end l1;\n"
+		"    repeat set i = i + 1; until i > 5 end repeat;\n"
+		"end\n",
+		"case: when and else at the case + 4; a labelled begin; a repeat on one line");
+	/* in T-SQL the Db2 control words are names */
+	parses(0, "select loop, repeat, until, leave from t\n", 0, "Db2 words as T-SQL names");
+	checks(BM_OPT_DB2, "if a = 1\nand b = 2 then\n    set x = 1;\nend if;\n", "2:break", "then after a condition over more lines");
+}
+
+/* the SQL Server version: the oldest in mainstream support, and T-SQL newer than it */
+static void test_versions(void)
+{
+	static const struct { long day; int oldest; } days[] = {
+		{ 20250228, 2019 }, { 20250301, 2022 }, { 20261204, 2022 }, { 20280111, 2022 }, { 20280112, 2025 }, { 20990101, 2025 },
+	};
+	for (size_t i = 0; i < sizeof days / sizeof *days; i++)
+		CHECK(bm_sql_server_oldest(days[i].day) == days[i].oldest, "oldest supported on %ld: %d, expected %d", days[i].day,
+		      bm_sql_server_oldest(days[i].day), days[i].oldest);
+	/* SQL Server 2025 syntax (newer than every version in mainstream support until 2028): one finding each;
+	   a user function, a substring with its length and Db2 are not findings */
+	static const struct { const char *sql; unsigned opts; size_t count; } cases[] = {
+		{ "declare @j json;\n", 0, 1 },
+		{ "select a || b from t;\n", 0, 1 },
+		{ "select regexp_like(a, 'x'), REGEXP_REPLACE(a, 'x', 'y') from t;\n", 0, 2 },
+		{ "select substring(a, 2), substring(a, 2, 3) from t;\n", 0, 1 },
+		{ "select current_date, product(a), dbo.product(a) from t;\n", 0, 2 },
+		{ "select a from t where regexp_like(a, 'x') x;\n", 0, 1 },
+		{ "select a || b from t;\n", BM_OPT_DB2, 0 },
+	};
+	for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+		BmFinding *f = NULL;
+		size_t nf = 0, count = 0;
+		BmCheckStats st;
+		bm_check(cases[i].sql, strlen(cases[i].sql), NULL, cases[i].opts, &f, &nf, &st);
+		for (size_t k = 0; k < nf; k++) count += f[k].rule == BM_VERSION;
+		CHECK(count == cases[i].count, "%s: %zu version findings, expected %zu", cases[i].sql, count, cases[i].count);
+		bm_free_findings(NULL, f);
+	}
+	/* SQL Server 2022 syntax parses */
+	static const char *const syntax[] = {
+		"select first_value(a) ignore nulls over (order by b) as f from t\n",
+		"select sum(a) over w as s from t window w as (partition by c), w2 as (w order by b) order by a\n",
+		"select sum(a) over (w rows unbounded preceding) as s from t window w as (order by b)\n",
+		"select a from t where a is not distinct from b\n",
+	};
+	for (size_t i = 0; i < sizeof syntax / sizeof *syntax; i++) parses(0, syntax[i], 0, syntax[i]);
+}
+
+int main(void)
+{
+	test_words();
+	test_parser();
+	test_checker();
+	test_fallback();
+	test_editor();
+	test_dialects();
+	test_versions();
+	if (failures) { printf("%d failed\n", failures); return 1; }
+	printf("all tests pass\n");
+	return 0;
+}
