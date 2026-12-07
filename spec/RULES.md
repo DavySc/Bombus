@@ -62,6 +62,11 @@ is lint, not a reason to break.
   (`iif(a = b or a is null and b is null, 0, 1)`).
 - A nested join (`left join b join c on ... on ...`) starts at outer join + 5, the column of the
   outer join's predicates; its own `on` and `and` follow the join rule from there.
+- A merge over more lines: `using`, `on`, each `when` and `output` start a line at the merge's column,
+  except `on`, which is right-aligned with `using` (its `and`/`or` right-aligned with `on`). A `when`'s
+  action (`update`, `insert`, `delete`) starts its own line at when + 4, with its `set` list, column
+  list and `values` at the same column. The `and`/`or` of a `when` condition over more lines are
+  right-aligned with its `when`.
 - `union [all]` sits at the statement's column on its own line, with one blank line before and
   after at the top level and none inside a subquery. A query written wholly on one line stays on one
   line.

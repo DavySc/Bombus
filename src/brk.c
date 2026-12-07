@@ -368,6 +368,20 @@ void bm_break_rules(Bm *m, const Layout *l, BmVerdict v, void *ctx)
 			if (right < n->end) need_line(&b, first_sig(m, right), "the query after union: starts a line");
 			break;
 		}
+		case N_MERGE:
+			if (!spans_lines(&b, i)) break;
+			for (size_t t = n->a; t < n->z; t++) if (tkw(m, t) == K_using) { need_line(&b, t, "using of a merge over more lines: starts a line"); break; }
+			CHILDREN(ch, i) {
+				int ck = m->n[ch].kind;
+				if (ck == N_ON || ck == N_WHEN_MATCHED || ck == N_OUTPUT) need_line(&b, first_sig(m, ch), "a part of a merge over more lines: starts a line");
+				if (ck != N_WHEN_MATCHED) continue;
+				for (size_t t = m->n[ch].a; t < m->n[ch].z; t++) {
+					int w = tkw(m, t);
+					if ((w == K_update || w == K_delete || w == K_insert) && t > m->n[ch].a && tkw(m, t - 1) == K_then) { need_line(&b, t, "the action of a when in a merge over more lines: starts a line"); break; }
+				}
+				CHILDREN(gc, ch) if (m->n[gc].kind == N_VALUES) need_line(&b, first_sig(m, gc), "values of a merge's insert: starts a line");
+			}
+			break;
 		case N_UPDATE: case N_DELETE:
 			if (spans_lines(&b, i)) CHILDREN(ch, i) {
 				int ck = m->n[ch].kind;

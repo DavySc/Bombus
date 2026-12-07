@@ -822,6 +822,11 @@ static void test_audit(void)
 	formats(0, "-- fmt: offset\nselect  1\n", "-- fmt: offset\nselect 1\n", "fmt: offset");
 	/* a ; below GO stays there (go; is no GO) */
 	formats(0, "select 1\ngo\n;\nselect 2\n", "select 1\ngo\n;\nselect 2\n", "; after go");
+	/* merge: on right-aligned with using, the action indented 4 under its when */
+	formats(0, "merge t\nusing s\non s.a = t.a\nand s.b = t.b\nwhen matched then update set a = 1,\nb = 2\nwhen not matched then insert (a, b) values (1, 2);\n",
+		"merge t\nusing s\n   on s.a = t.a\n  and s.b = t.b\nwhen matched then\n    update set a = 1,\n               b = 2\nwhen not matched then\n    insert (a, b)\n    values (1, 2);\n", "merge layout");
+	formats(0, "merge t\nusing s\non s.a = t.a\nwhen matched\nand (s.b <> t.b\nor s.c <> t.c) then\ndelete;\n",
+		"merge t\nusing s\n   on s.a = t.a\nwhen matched\n and (s.b <> t.b\n      or s.c <> t.c) then\n    delete;\n", "merge when condition");
 	/* a leading-comma list of tables or ctes aligns under its first item: no staircase */
 	formats(0, "select a\nfrom t1\n,t2\n,t3\n", "select a\nfrom t1,\n     t2,\n     t3\n", "leading-comma from list");
 	formats(0, "with a as (select 1)\n,b as (select 2)\nselect * from a\n", "with a as (select 1),\n     b as (select 2)\nselect * from a\n", "leading-comma cte list");

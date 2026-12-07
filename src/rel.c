@@ -109,7 +109,7 @@ static int andor_clause(R *r, size_t i, size_t a, size_t *anchor, int32_t *delta
 		int gk = m->n[g].kind;
 		size_t gt = first_sig(m, g);
 		if (gk == N_AND || gk == N_OR) { chain |= m->n[g].a <= lf && lf < m->n[g].z; continue; }
-		if (gk == N_WHERE || gk == N_HAVING || gk == N_ON || gk == N_WHEN || gk == N_IF || gk == N_WHILE) {
+		if (gk == N_WHERE || gk == N_HAVING || gk == N_ON || gk == N_WHEN || gk == N_WHEN_MATCHED || gk == N_IF || gk == N_WHILE) {
 			if (!chain) return 0;
 			*anchor = gt, *delta = 0;
 			return REL_ACOL;
@@ -293,7 +293,7 @@ static void relations(R *r)
 			size_t gt = first_sig(m, g);
 			if (gk == N_WHERE || gk == N_HAVING) set(r, op, REL_RIGHT, gt, 0, "and/or right-aligned with where");
 			else if (gk == N_ON) set(r, op, REL_RIGHT, gt, 0, "and/or right-aligned with on");
-			else if (gk == N_WHEN) set(r, op, REL_RIGHT, gt, 0, "and/or right-aligned with when");
+			else if (gk == N_WHEN || gk == N_WHEN_MATCHED) set(r, op, REL_RIGHT, gt, 0, "and/or right-aligned with when");
 			else if (gk == N_IF || gk == N_WHILE) set(r, op, REL_ACOL, gt, 0, "and/or at the column of its if");
 			else if (gk == N_PAREN) set(r, op, REL_COL, gt, 1, "and/or after the ( of its brackets");
 			break;
@@ -421,13 +421,32 @@ static void relations(R *r)
 			CHILDREN(ch, i) set_node(r, ch, REL_ACOL, ins ? first_sig(m, par) : a, 0, "a values row under its insert");
 			break;
 		}
-		case N_MERGE:
-			for (size_t t = n->a; t < n->z; t++) if (tkw(m, t) == K_using) { set(r, t, bk, a, 0, "using under its merge"); break; }
+		case N_MERGE: {
+			size_t us = SIZE_MAX;
+			for (size_t t = n->a; t < n->z; t++) if (tkw(m, t) == K_using) { us = t; set(r, t, bk, a, 0, "using under its merge"); break; }
 			CHILDREN(ch, i) {
 				int ck = m->n[ch].kind;
-				if (ck == N_ON || ck == N_WHEN_MATCHED || ck == N_OUTPUT) set_node(r, ch, bk, a, 0, "a part of a merge under its merge");
+				if (ck == N_ON && us != SIZE_MAX) set_node(r, ch, REL_RIGHT, us, 0, "on right-aligned with its merge's using");
+				else if (ck == N_ON || ck == N_WHEN_MATCHED || ck == N_OUTPUT) set_node(r, ch, bk, a, 0, "a part of a merge under its merge");
 			}
 			break;
+		}
+		case N_WHEN_MATCHED: {
+			for (size_t t = n->a + 1; t < n->z && tkw(m, t) != K_then; t++) {
+				int w = tkw(m, t);
+				if (w == K_and) { set(r, t, REL_RIGHT, a, 0, "the and of a when: right-aligned with when"); break; }
+				if (w != K_not && w != K_matched && w != K_by && w != K_target && w != K_source) break;
+			}
+			for (size_t t = n->a; t < n->z; t++) {
+				int w = tkw(m, t);
+				if ((w == K_update || w == K_delete || w == K_insert) && t > n->a && tkw(m, t - 1) == K_then) { set(r, t, REL_COL, a, 4, "the action of a when: its when + 4"); break; }
+			}
+			CHILDREN(ch, i) {
+				int ck = m->n[ch].kind;
+				if (ck == N_SET_LIST || ck == N_COLUMNS || ck == N_VALUES) set_node(r, ch, REL_COL, a, 4, "a part of a when's action: its when + 4");
+			}
+			break;
+		}
 		case N_EXEC:
 			CHILDREN(ch, i) if (m->n[ch].kind == N_EXEC_ARG) set_node(r, ch, bk, a, 4, "an exec parameter: its exec + 4");
 			break;
