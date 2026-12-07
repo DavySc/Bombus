@@ -303,7 +303,7 @@ int bm_print(Bm *m, char **out, size_t *outlen, const char **fail)
 			if (m->src[i] == '\n' && !nlpos) nlpos = m->src + i;
 		}
 	}
-	p.eol = nlpos && nlpos > m->src && nlpos[-1] == '\r' ? "\r\n" : "\n";
+	p.eol = m->eol ? m->eol : nlpos && nlpos > m->src && nlpos[-1] == '\r' ? "\r\n" : "\n";
 	p.eol_n = strlen(p.eol);
 	int r = -1;
 	if (bm_facts(m, &p.f)) goto done;

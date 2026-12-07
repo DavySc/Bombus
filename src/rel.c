@@ -74,6 +74,7 @@ int bm_eol(const Bm *m, size_t *lone)
 			else if (m->src[i] == '\n' && crlf < 0) crlf = i > 0 && m->src[i - 1] == '\r';
 		}
 	}
+	if (m->eol) return m->eol[1] != 0;
 	return crlf > 0;
 }
 int bm_is_stmt(int k)

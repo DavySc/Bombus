@@ -398,6 +398,7 @@ int main(int argc, char **argv)
 	for (int i = 1; i < argc; i++) {
 		const char *a = argv[i];
 		if (!strcmp(a, "-t")) opts |= BM_OPT_TEMPLATE;
+		else if (!strcmp(a, "--no-chunks")) bm_chunk_min = (size_t)-1 / 4;   /* the whole-text path, for comparing */
 		else if (!strcmp(a, "-r") && i + 1 < argc) runs = atoi(argv[++i]);
 		else if (!strcmp(a, "-c") && i + 1 < argc) base = argv[++i];
 		else if (!strcmp(a, "--time") && i + 1 < argc) tpct = atof(argv[++i]);

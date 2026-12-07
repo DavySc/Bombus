@@ -15,6 +15,7 @@ $CC $FLAGS -o build/test.exe tests/test.c $SRC
 $CC $FLAGS -o build/perturb.exe tools/perturb.c $SRC
 $CC $FLAGS -o build/bombus.exe tools/bombus.c $SRC
 $CC $FLAGS -o build/bench.exe tools/bench.c $SRC
+$CC $FLAGS -o build/chunkdiff.exe tools/chunkdiff.c $SRC
 # the fuzzer: undefined behaviour traps (no sanitizer runtime needed, so it builds with zig cc on Windows)
 FUZZ_FLAGS=${FUZZ_FLAGS:--fsanitize=undefined -fsanitize-trap=undefined}
 $CC $FLAGS $FUZZ_FLAGS -o build/fuzz.exe tools/fuzz.c $SRC
@@ -58,6 +59,15 @@ scale=$(build/bench.exe --scale | tail -1)
 case "$scale" in
 	*", 0 failing"*) echo "scale: $scale" ;;
 	*) build/bench.exe --scale; exit 1 ;;
+esac
+# a text in GO batches is formatted a group of batches at a time: the same text and findings as in one piece
+# (the golden files too, when there are any; the synthetic shapes always)
+mkdir -p build/shapes
+for s in $(build/bench.exe --shapes | tr -d '\r'); do build/bench.exe --synth "$s" 60 > "build/shapes/$s.sql"; done
+chunks=$( { ls build/shapes/*.sql; [ -d spec/golden ] && ls spec/golden/*/*.sql; } | build/chunkdiff.exe | tail -1)
+case "$chunks" in
+	*"failed 0") echo "batches: $chunks" ;;
+	*) echo "batches: $chunks"; { ls build/shapes/*.sql; [ -d spec/golden ] && ls spec/golden/*/*.sql; } | build/chunkdiff.exe | head; exit 1 ;;
 esac
 # the VS Code extension against a stub of the vscode API, running build/bombus.exe
 # the parser recurses at most MAXDEPTH deep: a 512 KB stack is enough (not under sanitizers: their frames are bigger)

@@ -60,7 +60,7 @@ static void init(Bm *m, const char *src, size_t len, const BmOptions *o)
 /* the error a failed call reports */
 static int code(const Bm *m) { return m->bad ? BM_EINVAL : m->toobig ? BM_ETOOBIG : m->canceled ? BM_ECANCELED : BM_ENOMEM; }
 
-const char *bm_version(void) { return "0.5.0"; }
+const char *bm_version(void) { return "0.5.1"; }
 
 static void release(Bm *m, int keep_findings)
 {
@@ -355,10 +355,11 @@ static int keep_range(const Bm *m, const uint8_t *keep, size_t t, Kept *k)
    result that does not format to itself without the kept ranges (as a second
    call starts) keep the whole text. outer: check that last. */
 static int format_run(const char *src, size_t len, const BmOptions *opt, char **out, size_t *outlen,
-                      BmFinding **findings, size_t *nfindings, BmTest *test, int outer)
+                      BmFinding **findings, size_t *nfindings, BmTest *test, int outer, const char *eol)
 {
 	Bm m;
 	init(&m, src, len, opt);
+	m.eol = eol;
 	unsigned opts = m.opts;
 	*out = NULL, *outlen = 0, *findings = NULL, *nfindings = 0;
 	int r = run(&m), oom = 0, tries = 0;
@@ -379,6 +380,7 @@ static int format_run(const char *src, size_t len, const BmOptions *opt, char **
 		if (on > (size_t)m.maxexp * len + 65536) { fail = "not formatted: the output would be more times the input than BmOptions.max_expansion allows"; break; }
 		Bm v;
 		init(&v, o, on, opt);
+		v.eol = eol;
 		if (opts & BM_OPT_UNVERIFIED) { int vr = run(&v); if (!vr) bm_check_run(&v, &(BmCheckStats){ 0 }); oom = v.oom; }
 		else fail = verify(&m, &v, o, on, &at, &oom, test);
 		if (fail && !oom && rebuild(&m)) oom = 1;   /* a failure goes on with the input: its tokens and tree are back */
@@ -389,7 +391,7 @@ static int format_run(const char *src, size_t len, const BmOptions *opt, char **
 			char *o2;
 			size_t on2, nf2;
 			BmFinding *f2;
-			if (format_run(o, on, opt, &o2, &on2, &f2, &nf2, test, 0) < 0) { release(&v, 0); r = -1; break; }
+			if (format_run(o, on, opt, &o2, &on2, &f2, &nf2, test, 0, eol) < 0) { release(&v, 0); r = -1; break; }
 			int same = on2 == on && !memcmp(o2, o, on);
 			bm_free_text(&m.al, o2);
 			bm_free_findings(&m.al, f2);
@@ -397,6 +399,7 @@ static int format_run(const char *src, size_t len, const BmOptions *opt, char **
 			/* the findings bm_check reports on the result, the kept ranges' too */
 			release(&v, 0);
 			init(&v, o, on, opt);
+			v.eol = eol;
 			if (run(&v) || bm_check_run(&v, &(BmCheckStats){ 0 })) { release(&v, 0); r = -1; break; }
 		}
 		if (!fail) {
@@ -457,6 +460,123 @@ static int format_run(const char *src, size_t len, const BmOptions *opt, char **
 	return 0;
 }
 
+/* ---- formatting a large T-SQL text batch by batch ----
+   A text of GO-separated batches is formatted a group of batches at a time, each with its own tokens, tree
+   and verification, so the memory is that of the largest group and not of the text. GO is a hard stop of the
+   parser (a statement never crosses it) and a top-level statement starts at column 0. A group ends with the
+   line of its last GO (what stands before a GO is placed by what follows it); blank lines after a GO are
+   one blank line at most, so the next group starts with at most one. Anything unusual (a template, another
+   dialect, a `fmt:` directive, a lone CR or mixed line breaks, a group with a problem or kept as written)
+   takes the whole-text path, which gives the same result by construction; tools/chunkdiff.c compares the
+   two. */
+size_t bm_chunked_calls;   /* the calls done in pieces: tests count them */
+size_t bm_chunk_min = 262144;   /* a group has at least this many bytes (tests lower it); a text under twice that: whole */
+
+typedef size_t Cut[2];   /* a group ends at [0]; the next one starts at [1] (the blank lines after a GO beyond one are dropped) */
+
+/* the cuts of the text, after the line of a GO. 1 when the text is not for pieces, < 0 an error (*err) */
+static int chunk_cuts(const char *src, size_t len, const BmOptions *opt, Cut **cuts, size_t *ncuts, const char **eol, int *err)
+{
+	*cuts = NULL, *ncuts = 0, *err = 0;
+	if (opt && (opt->flags & BM_TEMPLATE)) return 1;
+	if (opt && opt->dialect != BM_TSQL) return 1;
+	if (len < 2 * bm_chunk_min || len < 2) return 1;
+	size_t crlf = 0, lf = 0;
+	for (size_t i = 0; i < len; i++) {
+		if (src[i] == '\r') { if (i + 1 >= len || src[i + 1] != '\n') return 1; }
+		else if (src[i] == '\n') { if (i && src[i - 1] == '\r') crlf++; else lf++; }
+		else if (src[i] == 'f' && i + 4 <= len && !memcmp(src + i, "fmt:", 4)) return 1;
+	}
+	if (crlf && lf) return 1;
+	*eol = crlf ? "\r\n" : "\n";
+	Bm g;
+	init(&g, src, len, opt);
+	if (g.bad || len > UINT32_MAX - 1) return 1;
+	if (bm_lex(&g) < 0 || g.oom) { *err = g.oom ? BM_ENOMEM : code(&g); release(&g, 0); return -1; }
+	size_t cap = 0, start = 0;
+	for (size_t t = 0; t < g.nt; t++) {
+		if (g.t[t].kind != T_GO) continue;
+		/* the end of the GO's line: the tokens on it (a comment) are in the group; one that goes on is not cut */
+		size_t u = t + 1, e = g.t[t].e;
+		int whole = 1;
+		for (;; u++) {
+			size_t next = u < g.nt ? g.t[u].s : len;
+			size_t k = e;
+			while (k < next && src[k] != '\n') k++;
+			if (k < next) { e = k + 1; break; }   /* the line ends before the next token */
+			if (u >= g.nt) { whole = 0; break; }   /* no line break after the GO */
+			for (k = g.t[u].s; k < g.t[u].e; k++) if (src[k] == '\n') { whole = 0; break; }   /* a token over the line's end */
+			if (!whole) break;
+			e = g.t[u].e;
+		}
+		if (!whole || e <= start || e - start < bm_chunk_min || e >= len) continue;
+		/* the next group starts at the last blank line before its first token */
+		size_t p = e, line = e, a = e;   /* line: the start of the line p is on; a: the start of the last blank line */
+		while (p < len && (src[p] == ' ' || src[p] == '\t' || src[p] == '\r' || src[p] == '\n')) {
+			if (src[p] == '\n') a = line, line = p + 1;
+			p++;
+		}
+		if (p >= len) continue;   /* nothing after the GO but blank lines: they stay with the end of the text */
+		if (!GROW(&g, *cuts, *ncuts, cap)) { *err = BM_ENOMEM; g.al.realloc(g.al.ctx, *cuts, 0); *cuts = NULL; *ncuts = 0; release(&g, 0); return -1; }
+		(*cuts)[*ncuts][0] = e, (*cuts)[*ncuts][1] = a;
+		(*ncuts)++;
+		start = e;
+	}
+	release(&g, 0);
+	return *ncuts ? 0 : 1;
+}
+
+/* 0: done (*out, *findings); 1: not for pieces or something unusual, nothing allocated: the whole-text path;
+   < 0: an error code */
+static int format_chunked(const char *src, size_t len, const BmOptions *opt, char **out, size_t *outlen,
+                          BmFinding **findings, size_t *nfindings)
+{
+	Cut *cuts;
+	size_t ncuts;
+	const char *eol = "\n";
+	int err;
+	int r = chunk_cuts(src, len, opt, &cuts, &ncuts, &eol, &err);
+	if (r) return r < 0 ? err : 1;
+	Bm g;   /* the allocator and the limits of the call */
+	init(&g, src, len, opt);
+	char *buf = NULL;
+	size_t bn = 0, bc = 0;
+	BmFinding *fs = NULL;
+	size_t nf = 0, cf = 0;
+	int res = 0;
+	for (size_t k = 0; k <= ncuts && !res; k++) {
+		size_t a = k ? cuts[k - 1][1] : 0, z = k < ncuts ? cuts[k][0] : len;
+		char *o = NULL;
+		size_t on = 0, pn = 0;
+		BmFinding *pf = NULL;
+		int pr = format_run(src + a, z - a, opt, &o, &on, &pf, &pn, NULL, 1, eol);
+		if (pr < 0) { res = pr; break; }
+		for (size_t i = 0; i < pn && !res; i++) if (pf[i].rule < BM_WHITESPACE) res = 1;   /* a problem: the whole text decides */
+		if (!res && bn + on + 1 > bc && !bm_grow(&g, (void **)&buf, &bc, bn + on + 1, 1)) res = BM_ENOMEM;   /* room for the NUL too */
+		if (!res) {
+			memcpy(buf + bn, o, on);
+			for (size_t i = 0; i < pn && !res; i++) {
+				if (!GROW(&g, fs, nf, cf)) { res = BM_ENOMEM; break; }
+				fs[nf] = pf[i], fs[nf].at += bn, nf++;
+			}
+			bn += on;
+		}
+		g.al.realloc(g.al.ctx, o, 0);
+		bm_free_findings(&g.al, pf);
+		if (k < ncuts && !res && g.cancel && g.cancel(g.cancel_ctx)) { g.canceled = 1; res = BM_ECANCELED; }
+	}
+	g.al.realloc(g.al.ctx, cuts, 0);
+	if (res) {
+		g.al.realloc(g.al.ctx, buf, 0);
+		g.al.realloc(g.al.ctx, fs, 0);
+		return res;
+	}
+	buf[bn] = 0;
+	bm_chunked_calls++;
+	*out = buf, *outlen = bn, *findings = fs, *nfindings = nf;
+	return 0;
+}
+
 /* the findings are optional: a caller that passes none gets none to free */
 static int format_findings(const char *src, size_t len, const BmOptions *opt, char **out, size_t *outlen,
                            BmFinding **findings, size_t *nfindings, BmTest *test)
@@ -467,7 +587,9 @@ static int format_findings(const char *src, size_t len, const BmOptions *opt, ch
 	size_t lon = 0;
 	if (!out) out = &lo;
 	if (!outlen) outlen = &lon;
-	int r = format_run(src, len, opt, out, outlen, &lf, &ln, test, 1);
+	*out = NULL, *outlen = 0;
+	int r = test ? 1 : format_chunked(src, len, opt, out, outlen, &lf, &ln);
+	if (r == 1) r = format_run(src, len, opt, out, outlen, &lf, &ln, test, 1, NULL);
 	if (findings && nfindings) *findings = lf, *nfindings = ln;
 	else {
 		bm_free_findings(opt ? &opt->alloc : NULL, lf);

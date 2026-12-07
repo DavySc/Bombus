@@ -167,6 +167,38 @@ static void checks(unsigned opts, const char *sql, const char *expect, const cha
 	bm_free_findings(NULL, f);
 }
 
+/* a text in GO batches is formatted a group of batches at a time (bm_chunk_min): the same text and findings as in one piece */
+static int same_findings(const BmFinding *a, size_t na, const BmFinding *b, size_t nb)
+{
+	if (na != nb) return 0;
+	for (size_t i = 0; i < na; i++)
+		if (a[i].at != b[i].at || a[i].rule != b[i].rule || a[i].want != b[i].want || a[i].have != b[i].have || strcmp(a[i].msg, b[i].msg)) return 0;
+	return 1;
+}
+static void chunks_agree(unsigned opts, const char *sql, const char *what)
+{
+	static const char *const gaps[] = { "\ngo\n", "\n\n\n\ngo\n\n\n\n", "\n-- c\ngo -- d\n-- e\n" };
+	size_t len = strlen(sql);
+	for (size_t g = 0; g < sizeof gaps / sizeof *gaps; g++) {
+		size_t gl = strlen(gaps[g]);
+		char *two = malloc(2 * len + gl + 1);
+		memcpy(two, sql, len), memcpy(two + len, gaps[g], gl), memcpy(two + len + gl, sql, len);
+		two[2 * len + gl] = 0;
+		char *wo = NULL, *co = NULL;
+		size_t wn = 0, cn = 0, wf = 0, cf = 0;
+		BmFinding *wfs = NULL, *cfs = NULL;
+		bm_chunk_min = (size_t)-1 / 4;
+		int wr = bm_format(two, 2 * len + gl, OPT(opts), &wo, &wn, &wfs, &wf);
+		bm_chunk_min = 0;
+		int cr = bm_format(two, 2 * len + gl, OPT(opts), &co, &cn, &cfs, &cf);
+		bm_chunk_min = 262144;
+		CHECK(wr == cr && (wr != 0 || (wn == cn && !memcmp(wo, co, wn) && same_findings(wfs, wf, cfs, cf))), "%s: formatted in pieces (gap %zu) is not what it is in one", what, g);
+		bm_free_text(NULL, wo), bm_free_text(NULL, co);
+		bm_free_findings(NULL, wfs), bm_free_findings(NULL, cfs);
+		free(two);
+	}
+}
+
 /* sql formats to expect, verified (no BM_FORMAT finding) */
 /* BB-038: what holds for every formatted text, judged from outside: the output is formatted again to
    itself, its tokens are the input's (whitespace and case aside), and the checker finds nothing to
@@ -185,6 +217,7 @@ static void invariants(unsigned opts, const char *sql, const char *out, size_t n
 {
 	for (size_t i = 0; i < nf; i++) if (f[i].rule == BM_PARSE || f[i].rule == BM_DEPTH || f[i].rule == BM_UNCLOSED || f[i].rule == BM_ENCODING || f[i].rule == BM_FORMAT) return;
 	size_t len = strlen(sql);
+	if (!(opts & BM_OPT_TEMPLATE)) chunks_agree(opts, sql, what);
 	/* idempotent */
 	char *o2 = NULL;
 	size_t n2 = 0, nf2 = 0;
@@ -1115,6 +1148,43 @@ static void test_ownership(void)
 }
 
 static int stop_now(void *ctx) { (*(int *)ctx)++; return 1; }
+/* the batch path under a failing allocator: nothing is left to the caller, whatever step fails */
+static void test_chunks(void)
+{
+	const char *sql = "select a,b from t where x=1\ngo\n\n\nupdate t set a = 1\ngo\nselect 2\n";
+	size_t len = strlen(sql);
+	bm_chunk_min = 0;
+	size_t before = bm_chunked_calls;
+	for (long budget = 0; budget < 600; budget++) {
+		Fail f = { budget, 0, 0 };
+		BmAlloc al = { fail_realloc, &f };
+		BmFinding *fs = (BmFinding *)1;
+		size_t nf = 7;
+		char *out = (char *)1;
+		size_t on = 7;
+		int r = bm_format(sql, len, OPTA(0, &al), &out, &on, &fs, &nf);
+		CHECK(f.nullfree == 0, "chunks: the allocator was asked to free NULL (budget %ld)", budget);
+		if (r < 0) CHECK(out == NULL && fs == NULL && nf == 0 && on == 0 && f.live == 0, "chunks: a failed call at budget %ld left something (live %ld)", budget, f.live);
+		else {
+			CHECK(out && out[on] == 0, "chunks: the result is not NUL-terminated (budget %ld)", budget);
+			bm_free_findings(&al, fs);
+			bm_free_text(&al, out);
+			CHECK(f.live == 0, "chunks: budget %ld leaks %ld blocks", budget, f.live);
+		}
+	}
+	CHECK(bm_chunked_calls > before, "chunks: the text was not formatted in pieces");
+	/* cancel between groups */
+	int polls = 0;
+	BmOptions c = BM_OPTIONS_INIT;
+	c.cancel = stop_now, c.cancel_ctx = &polls;
+	char *out = NULL;
+	size_t on = 0;
+	BmFinding *fs = NULL;
+	size_t nf = 0;
+	CHECK(bm_format(sql, len, &c, &out, &on, &fs, &nf) == BM_ECANCELED && !out && !fs, "chunks: cancel stops the call");
+	bm_chunk_min = 262144;
+}
+
 /* the option struct: limits, cancellation, errors, version */
 static void test_options(void)
 {
@@ -1204,6 +1274,7 @@ int main(void)
 	test_words();
 	test_ownership();
 	test_options();
+	test_chunks();
 	test_parser();
 	test_checker();
 	test_fallback();

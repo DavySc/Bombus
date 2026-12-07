@@ -103,6 +103,7 @@ typedef struct {
 	void *cancel_ctx;
 	unsigned polls;    /* statements parsed, for polling cancel every 64th */
 	int bad, toobig, canceled;   /* why a call stopped: invalid options, a text of 4 GiB, BmOptions.cancel */
+	const char *eol;       /* the line break to write (LF or CRLF), or NULL: that of the first line break in the text */
 	const uint8_t *keep;   /* per token, or NULL: kept as written (a statement the formatter gave up on) */
 } Bm;
 
@@ -189,6 +190,8 @@ uint32_t bm_col_step(const char *s, size_t avail, size_t *len, uint32_t col, uns
 uint32_t bm_col_after(const char *s, size_t n, uint32_t col, unsigned tab);
 /* the file's line end: 1 CRLF, 0 LF (the first line break between tokens decides); *lone: the offset+1 of a CR that is no part of a CRLF between tokens, else 0 */
 int bm_eol(const Bm *m, size_t *lone);
+extern size_t bm_chunked_calls;
+extern size_t bm_chunk_min;   /* bm.c: the smallest group of batches formatted apart; tests set 0 or a huge value */
 int bm_glued_semi(const Bm *m, const uint8_t *brk, size_t t);
 size_t bm_line_first(const uint8_t *brk, size_t t);
 int bm_ends_line(const Bm *m, const uint8_t *brk, size_t t);
