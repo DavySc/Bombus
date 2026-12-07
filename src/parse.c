@@ -396,7 +396,15 @@ static void merge_(P *p);
 static void list(P *p, int stop1, int stop2);
 static void stray_end(P *p);
 
-static int query_ahead(P *p, int n) { int k = kw(p, n); return k == K_select || cte_ahead(p, n) || (kind(p, n) == T_LP && query_ahead(p, n + 1)); }
+/* a query at n, through brackets (no deeper than the parser nests) */
+static int query_ahead(P *p, int n)
+{
+	for (int i = 0; i < MAXDEPTH; i++, n++) {
+		if (kw(p, n) == K_select || cte_ahead(p, n)) return 1;
+		if (kind(p, n) != T_LP) return 0;
+	}
+	return 0;
+}
 
 static void args_(P *p);
 static void order_items(P *p);
@@ -737,10 +745,12 @@ static void postfix(P *p)
 static void unary(P *p)
 {
 	if (op(p, 0, "-") || op(p, 0, "+") || op(p, 0, "~")) {
+		if (++p->depth > MAXDEPTH) { fail(p); p->depth--; return; }
 		size_t n = open_(p, N_UNARY);
 		bump(p, R_NONE);
 		unary(p);
 		close_(p, n);
+		p->depth--;
 	} else postfix(p);
 }
 static void mult(P *p)
@@ -862,7 +872,14 @@ static int operand_at(P *p, int n)
 	return k == T_VAR || k == T_NUMBER || k == T_STRING || k == T_PARAM || k == T_QNAME || k == T_LP
 	    || (k == T_WORD && (!reserved(p, w) || w == K_not || w == K_exists || w == K_case || w == K_null || niladic(w)));
 }
+static void not_body(P *p);
 static void not_(P *p)
+{
+	if (++p->depth > MAXDEPTH) { fail(p); p->depth--; return; }
+	not_body(p);
+	p->depth--;
+}
+static void not_body(P *p)
 {
 	/* [AND] x = 1, [OR] @v = 2: a parameter that expands to a conjunction */
 	if (kind(p, 0) == T_PARAM && kind(p, 1) != T_LP && operand_at(p, 1) && !line_start(p, 1)) {
@@ -947,7 +964,13 @@ static void top_(P *p)
 	if (kw(p, 0) == K_with && word_is(p, 1, "ties")) { bump(p, R_KEYWORD); bump(p, R_KEYWORD); }
 	close_(p, n);
 }
-static void table_source(P *p);
+static void table_source_body(P *p);
+static void table_source(P *p)
+{
+	if (++p->depth > MAXDEPTH) { fail(p); p->depth--; return; }
+	table_source_body(p);
+	p->depth--;
+}
 static int join_ahead(P *p)
 {
 	int w = kw(p, 0);
@@ -958,7 +981,14 @@ static int join_ahead(P *p)
 	if (w == K_outer) return kw(p, 1) == K_apply;
 	return 0;
 }
+static void join_body(P *p);
 static void join_(P *p)
+{
+	if (++p->depth > MAXDEPTH) { fail(p); p->depth--; return; }
+	join_body(p);
+	p->depth--;
+}
+static void join_body(P *p)
 {
 	size_t n = open_(p, N_JOIN);
 	int apply = 0, cross = kw(p, 0) == K_cross || kw(p, 0) == K_natural;
@@ -984,7 +1014,7 @@ static void hints(P *p)
 		close_(p, n);
 	}
 }
-static void table_source(P *p)
+static void table_source_body(P *p)
 {
 	size_t n = open_(p, N_TABLE);
 	if (PROCEDURAL(p) && word_is(p, 0, "lateral") && kind(p, 1) == T_LP) bump(p, R_KEYWORD);   /* lateral (select ..) */
@@ -1451,6 +1481,30 @@ static void var_decl(P *p)
 	if (eat_op(p, "=")) expr(p);
 	close_(p, n);
 }
+/* create table name ( column definitions ) [on .. | with (..)]: the definitions are laid out
+   as an insert's column list is */
+static int create_table_ahead(P *p)
+{
+	if (kw(p, 0) != K_create || kw(p, 1) != K_table) return 0;
+	for (int i = 2; i < 14; i++) {
+		int k = kind(p, i);
+		if (k == T_LP) return i > 2;
+		if (k < 0 || k == T_SEMI || k == T_GO || k == T_COMMA || k == T_RP || kw(p, i) == K_as) return 0;
+	}
+	return 0;
+}
+static void create_table(P *p)
+{
+	size_t n = open_(p, N_DECLARE_TABLE);
+	bump(p, R_KEYWORD);
+	bump(p, R_KEYWORD);
+	while (!p->err && kind(p, 0) != T_LP) bump(p, R_NAME);
+	size_t c = open_(p, N_COLUMNS);
+	paren_run(p);
+	close_(p, c);
+	skip_rest(p, 1);
+	close_(p, n);
+}
 static void declare_(P *p)
 {
 	/* declare c cursor ..., declare @t table (...), declare @a int = 1, @b int */
@@ -1474,7 +1528,9 @@ static void declare_(P *p)
 		bump(p, R_NONE);
 		eat_kw(p, K_as);
 		bump(p, R_KEYWORD);
+		size_t c = open_(p, N_COLUMNS);
 		paren_run(p);
+		close_(p, c);
 		close_(p, n);
 		return;
 	}
@@ -2713,7 +2769,8 @@ static void statement_(P *p)
 	case K_create: case K_alter: {
 		int a = kw(p, 1) == K_or ? 3 : 1;
 		int what = kw(p, a);
-		if (what == K_proc || what == K_procedure || what == K_function || what == K_trigger || what == K_view) routine(p);
+		if (create_table_ahead(p)) create_table(p);
+		else if (what == K_proc || what == K_procedure || what == K_function || what == K_trigger || what == K_view) routine(p);
 		else generic(p);
 		break;
 	}

@@ -28,6 +28,7 @@ static int call_paren(const Bm *m, size_t a)
 	const Tok *t = &m->t[a];
 	if (t->role == R_FUNCTION || t->role == R_TYPE) return 1;
 	if (t->kind != T_WORD) return 0;
+	if (t->kw == K_table) return 0;   /* declare @t table (..) */
 	if (t->kw == K_raiserror || t->kw == K_identity) return 1;
 	if (bm_builtin_type_in(m->src + t->s, tlen(m, a), m->opts & BM_OPT_DIALECT) && !(a && m->t[a - 1].kind == T_DOT)) return 1;
 	/* a word the parser left without a role (inside a definition, a hint, FOR XML) */

@@ -60,6 +60,8 @@ case "$scale" in
 	*) build/bench.exe --scale; exit 1 ;;
 esac
 # the VS Code extension against a stub of the vscode API, running build/bombus.exe
+ver=$(grep '^#define BM_VERSION' tools/bombus.c | cut -d'"' -f2); pkg=$(grep '"version"' editors/vscode/package.json | head -1 | cut -d'"' -f4); [ -n "$ver" ] && [ "$ver" = "$pkg" ] || { echo "version: tools/bombus.c says '$ver', editors/vscode/package.json says '$pkg'"; exit 1; }
+cli=$(sh tests/cli_write.sh "$PWD/build/bombus.exe") || { echo "$cli"; echo "cli -w test: FAILED"; exit 1; }; echo "$cli"
 if command -v node >/dev/null 2>&1; then ext=$(node editors/vscode/test.js "$PWD/build/bombus.exe") || { echo "$ext"; echo "extension test: FAILED"; exit 1; }; echo "$ext" | tail -1; else echo "extension test: skipped (no node)"; fi
 # the WebAssembly build (zig cc: it carries the WASI libc) against the command, for editors in a browser
 if command -v zig >/dev/null 2>&1; then

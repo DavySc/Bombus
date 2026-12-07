@@ -257,7 +257,7 @@ static void test_checker(void)
 	formats(0, base, base, "the base text");
 	/* review regressions (2026-12-04) */
 	formats(0, "create table dbo.T (Id int, constraint FK_T foreign key (Id) references dbo.Parent (Id) on delete set NULL, Name varchar(10))\n",
-	        "create table dbo.T (Id int, constraint FK_T foreign key (Id) references dbo.Parent (Id) on delete set null, Name varchar(10))\n",
+	        "create table dbo.T (Id int, constraint FK_T foreign key (Id) references dbo.Parent(Id) on delete set null, Name varchar(10))\n",
 	        "DDL: a name after set keeps its case");
 	formats(0, "SET IDENTITY_INSERT dbo.MyTable ON\nSET NOCOUNT ON\n", "set identity_insert dbo.MyTable on\nset nocount on\n", "set options: the table keeps its case");
 	formats(0, "ALTER TABLE dbo.Foo SET (SYSTEM_VERSIONING = ON (HISTORY_TABLE = dbo.FooHistory))\n",
@@ -827,6 +827,9 @@ static void test_audit(void)
 		"merge t\nusing s\n   on s.a = t.a\n  and s.b = t.b\nwhen matched then\n    update set a = 1,\n               b = 2\nwhen not matched then\n    insert (a, b)\n    values (1, 2);\n", "merge layout");
 	formats(0, "merge t\nusing s\non s.a = t.a\nwhen matched\nand (s.b <> t.b\nor s.c <> t.c) then\ndelete;\n",
 		"merge t\nusing s\n   on s.a = t.a\nwhen matched\n and (s.b <> t.b\n      or s.c <> t.c) then\n    delete;\n", "merge when condition");
+	/* create table / declare table: the definitions go 4 in, one space between tokens */
+	formats(0, "create table #c\n(\ntask_id   varchar(128),\nn int identity(1,1) not null default (0)\n)\ndeclare @t table (a int, b decimal(10,2))\n",
+		"create table #c\n(\n    task_id varchar(128),\n    n int identity(1, 1) not null default (0)\n)\ndeclare @t table (a int, b decimal(10, 2))\n", "table definitions");
 	/* a leading-comma list of tables or ctes aligns under its first item: no staircase */
 	formats(0, "select a\nfrom t1\n,t2\n,t3\n", "select a\nfrom t1,\n     t2,\n     t3\n", "leading-comma from list");
 	formats(0, "with a as (select 1)\n,b as (select 2)\nselect * from a\n", "with a as (select 1),\n     b as (select 2)\nselect * from a\n", "leading-comma cte list");
@@ -871,6 +874,26 @@ static void test_audit(void)
 	bm_free_findings(NULL, f);
 	bm_free_text(NULL, out);
 	free(chain);
+	/* deeply nested input is kept as written, not recursed into until the stack is gone */
+	static const struct { const char *open, *mid, *close; } deep[] = {
+		{ "select ", "not ", "1 = 1" }, { "select ", "- ", "1" }, { "select 1 from a ", "join (b ", "on 1 = 1) on 1 = 1" },
+		{ "", "(", "select 1) union select 2" }, { "select ", "(select ", "1)" }, { "select ", "case when 1 = 1 then ", "1 end" },
+	};
+	for (size_t k = 0; k < sizeof deep / sizeof *deep; k++) {
+		size_t d = 100000, cl = strlen(deep[k].close);
+		char *txt = malloc(d * (strlen(deep[k].mid) + 4) + cl + 64);
+		strcpy(txt, deep[k].open);
+		for (size_t i = 0; i < d; i++) strcat(txt, deep[k].mid);
+		strcat(txt, deep[k].close);
+		if (deep[k].mid[0] == '(' && deep[k].mid[1] == 0) for (size_t i = 0; i < d; i++) strcat(txt, ")");
+		char *o = NULL;
+		size_t on2 = 0, nf2 = 0;
+		BmFinding *f3 = NULL;
+		CHECK(bm_format(txt, strlen(txt), NULL, 0, &o, &on2, &f3, &nf2) == 0, "deep input %zu: format failed", k);
+		bm_free_findings(NULL, f3);
+		bm_free_text(NULL, o);
+		free(txt);
+	}
 }
 
 int main(void)

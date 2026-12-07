@@ -421,6 +421,9 @@ static void relations(R *r)
 			CHILDREN(ch, i) set_node(r, ch, REL_ACOL, ins ? first_sig(m, par) : a, 0, "a values row under its insert");
 			break;
 		}
+		case N_DECLARE_TABLE:
+			CHILDREN(ch, i) if (m->n[ch].kind == N_COLUMNS) set_node(r, ch, bk, a, 0, "a table's ( under its declare/create");
+			break;
 		case N_MERGE: {
 			size_t us = SIZE_MAX;
 			for (size_t t = n->a; t < n->z; t++) if (tkw(m, t) == K_using) { us = t; set(r, t, bk, a, 0, "using under its merge"); break; }

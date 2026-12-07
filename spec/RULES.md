@@ -62,6 +62,9 @@ is lint, not a reason to break.
   (`iif(a = b or a is null and b is null, 0, 1)`).
 - A nested join (`left join b join c on ... on ...`) starts at outer join + 5, the column of the
   outer join's predicates; its own `on` and `and` follow the join rule from there.
+- `create table name (...)` and `declare @t table (...)`: the `(` and `)` start their own lines at the
+  statement's column when the author wrapped them, the definitions go 4 columns in, one space between
+  tokens (no aligned types). A definition list is kept vertical or horizontal as the author wrote it.
 - A merge over more lines: `using`, `on`, each `when` and `output` start a line at the merge's column,
   except `on`, which is right-aligned with `using` (its `and`/`or` right-aligned with `on`). A `when`'s
   action (`update`, `insert`, `delete`) starts its own line at when + 4, with its `set` list, column
