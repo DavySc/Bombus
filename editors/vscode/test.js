@@ -93,5 +93,8 @@ ext.activate({ subscriptions: [], workspaceState: { get: k => store[k], update: 
 	vscode.workspace.getConfiguration = () => ({ get: k => ({ path: 'no-such-bombus', template: false, diagnostics: true, lint: true })[k] });
 	assert.deepStrictEqual(await providers.doc.provideDocumentFormattingEdits(doc('SELECT 1\n')), []);
 	assert(messages.some(m => /cannot run bombus/.test(m)), 'missing bombus message');
+	// a document over bombus.maxFileSize is not sent to bombus
+	vscode.workspace.getConfiguration = () => ({ get: k => ({ path: EXE, template: false, diagnostics: true, lint: true, maxFileSize: 10 })[k] });
+	assert.deepStrictEqual(await providers.doc.provideDocumentFormattingEdits(doc('SELECT   1   FROM t\n')), []);
 	console.log('extension harness: all passed');
 })().catch(e => { console.error(e); process.exit(1); });

@@ -131,6 +131,7 @@ void bm_blank_rules(Bm *m, const Layout *l, BmVerdict v, void *ctx)
 		for (uint32_t p = f->parent[i]; p != UINT32_MAX; p = f->parent[p]) {
 			int pk = m->n[p].kind;
 			if (pk == N_QUERY_STMT || pk == N_INSERT || pk == N_UPDATE || pk == N_DELETE || pk == N_MERGE || pk == N_DECLARE_CURSOR) { nested = 1; break; }
+			if (bm_is_stmt(pk)) break;   /* an if/else/block/while above: no query is above that (and a long ladder is not walked) */
 		}
 		if (nested) continue;
 		for (uint32_t t = n->a + 1; t < n->z && t < m->nt; t++) {
@@ -397,6 +398,20 @@ void bm_break_rules(Bm *m, const Layout *l, BmVerdict v, void *ctx)
 				int ck = m->n[ch].kind;
 				if (ck == N_VALUES || ck == N_SELECT || ck == N_SETOP || ck == N_QUERY_STMT || ck == N_EXEC || ck == N_OUTPUT || ck == N_WITH)
 					need_line(&b, first_sig(m, ch), "a part of an insert over more lines: starts a line");
+				if (ck == N_COLUMNS && m->t[first_sig(m, ch)].kind == T_LP && spans_lines(&b, ch)) {   /* the column list over more lines: one column per line */
+					int d = 0;
+					size_t f1 = next_sig(m, first_sig(m, ch) + 1);
+					if (f1 < m->n[ch].z && m->t[f1].kind != T_RP) need_line(&b, f1, "the first column of an insert's list over more lines: starts a line");
+					for (size_t t = first_sig(m, ch); t < m->n[ch].z; t++) {
+						int tk = m->t[t].kind;
+						if (tk == T_LP) d++;
+						else if (tk == T_RP) d--;
+						else if (tk == T_COMMA && d == 1) {
+							size_t s = next_sig(m, t + 1);
+							if (s < m->n[ch].z && m->t[s].kind != T_RP && !on_new_line(&b, t)) need_line(&b, s, "a column of an insert's list over more lines: one per line");
+						}
+					}
+				}
 			}
 			break;
 		case N_WHERE: case N_HAVING: case N_ON: {

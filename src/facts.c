@@ -52,15 +52,19 @@ int bm_facts(Bm *m, Facts *c)
 	for (size_t i = 0; i < nt; i++) {
 		const Tok *t = &m->t[i];
 		int first = i == 0;
-		for (; b < t->s; b++) {
-			if (m->src[b] == '\n') line++, col = 0, first = 1;
-			else if (((unsigned char)m->src[b] & 0xC0) != 0x80) col++;
+		while (b < t->s) {
+			if (m->src[b] == '\n') { line++, col = 0, first = 1; b++; continue; }
+			size_t l;
+			col = bm_col_step(m->src + b, t->s - b, &l, (uint32_t)col, m->tab);
+			b += l;
 		}
 		c->line[i] = (uint32_t)line, c->col[i] = (uint32_t)col;
 		if (first) c->tf[i] |= TF_FIRST;
-		for (; b < t->e; b++) {
-			if (m->src[b] == '\n') line++, col = 0, c->tf[i] |= TF_MULTI;
-			else if (((unsigned char)m->src[b] & 0xC0) != 0x80) col++;
+		while (b < t->e) {
+			if (m->src[b] == '\n') { line++, col = 0, c->tf[i] |= TF_MULTI; b++; continue; }
+			size_t l;
+			col = bm_col_step(m->src + b, t->e - b, &l, (uint32_t)col, m->tab);
+			b += l;
 		}
 	}
 	for (; b < m->len; b++) if (m->src[b] == '\n') line++;

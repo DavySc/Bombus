@@ -9,7 +9,13 @@ const path = require('path');
 
 // the bundled bombus for this platform, or undefined; Windows on Arm runs
 // the x64 one (it emulates x64, so the package carries no arm64 build)
+let bundledFile;   // found once: the files do not change while the extension runs
 function bundled() {
+	if (bundledFile !== undefined) return bundledFile || undefined;
+	bundledFile = bundledOnce() || '';
+	return bundledFile || undefined;
+}
+function bundledOnce() {
 	const exe = process.platform === 'win32' ? 'bombus.exe' : 'bombus';
 	const names = [`${process.platform}-${process.arch}`, ...(process.platform === 'win32' ? ['win32-x64'] : [])];
 	const file = names.map(name => path.join(__dirname, 'bin', name, exe)).find(f => fs.existsSync(f));
@@ -19,7 +25,13 @@ function bundled() {
 }
 
 // bombus.path when set, else the bundled one, else bombus on PATH
-function command(cfg) { return cfg.get('path') || bundled() || 'bombus'; }
+// a path with a directory in it must be absolute: a relative one would resolve against whatever the
+// host's working directory is
+function command(cfg) {
+	const own = cfg.get('path');
+	if (own && /[\/]/.test(own) && !path.isAbsolute(own)) throw new Error('bombus.path must be an absolute path or a command name');
+	return own || bundled() || 'bombus';
+}
 
 // ---- dialect per file ----
 
@@ -75,17 +87,24 @@ async function pickDialect() {
 }
 
 // runs bombus on text; resolves { code, out, err }
-function run(doc, args, text) {
+const TIMEOUT_MS = 30000;
+const running = new Map();   // per document: the check in flight, which a newer check replaces
+function run(doc, args, text, key) {
 	const cfg = vscode.workspace.getConfiguration('bombus', doc.uri);
 	const dialect = cfg.get('dialect');
+	const max = cfg.get('maxFileSize');
+	if (max > 0 && Buffer.byteLength(text, 'utf8') > max) return Promise.resolve({ code: 2, out: '', err: `larger than bombus.maxFileSize (${max} bytes)`, skipped: true });
 	const all = [...(templateOf(doc) ? ['-t'] : []), ...(dialect && dialect !== 'tsql' ? ['--dialect', dialect] : []), ...args, '-'];
 	return new Promise((resolve, reject) => {
-		const p = spawn(command(cfg), all, { windowsHide: true });
+		let p;
+		try { p = spawn(command(cfg), all, { windowsHide: true }); } catch (e) { reject(e); return; }
+		if (key) { const old = running.get(key); if (old) old.kill(); running.set(key, p); }
+		const timer = setTimeout(() => p.kill(), TIMEOUT_MS);
 		const out = [], err = [];
 		p.stdout.on('data', d => out.push(d));
 		p.stderr.on('data', d => err.push(d));
 		p.on('error', reject);
-		p.on('close', code => resolve({ code, out: Buffer.concat(out).toString('utf8'), err: Buffer.concat(err).toString('utf8') }));
+		p.on('close', code => { clearTimeout(timer); if (key && running.get(key) === p) running.delete(key); resolve({ code, out: Buffer.concat(out).toString('utf8'), err: Buffer.concat(err).toString('utf8') }); });
 		p.stdin.on('error', () => {});   // bombus exited early: its status says why
 		p.stdin.end(Buffer.from(text, 'utf8'));
 	});
@@ -115,6 +134,7 @@ async function format(doc, range) {
 	catch (e) { vscode.window.showErrorMessage(`Bombus: cannot run bombus (${e.message}); set bombus.path`); return []; }
 	// only 0 (formatted) and 1 (formatted, a statement kept) carry a result; a signal (null), 2, 3 or an
 	// empty result for a non-empty text must never replace the document
+	if (r.skipped) { vscode.window.setStatusBarMessage(`Bombus: ${r.err}; not formatted`, 5000); return []; }
 	if (r.code !== 0 && r.code !== 1) {
 		vscode.window.showErrorMessage(`Bombus: ${r.err.trim() || `bombus stopped (${r.code === null ? 'killed by a signal' : 'exit ' + r.code})`}`);
 		return [];
@@ -128,7 +148,7 @@ async function format(doc, range) {
 // ---- findings ----
 
 const LINT = new Set(['long', 'caps', 'or', 'declare', 'columns', 'comment']);
-const ERROR = new Set(['parse', 'unclosed', 'encoding', 'format']);
+const ERROR = new Set(['parse', 'unclosed', 'encoding', 'format', 'depth']);
 
 // bombus's column counts code points; VS Code's counts UTF-16 units
 function character(line, col) {
@@ -140,19 +160,29 @@ function character(line, col) {
 const diagnostics = vscode.languages.createDiagnosticCollection('bombus');
 const timers = new Map();
 
+// a failure to run bombus is said once, not at every keystroke
+let reported = false;
+function reportOnce(e) {
+	if (reported) return;
+	reported = true;
+	vscode.window.showErrorMessage(`Bombus: cannot run bombus (${e.message}); set bombus.path`);
+}
+
 // the documents Bombus handles: bombus.languages (Oracle SQL Developer
 // claims .sql files as oracle-sql, so the default has it too)
 function languages() { return vscode.workspace.getConfiguration('bombus').get('languages') || ['sql']; }
-function handles(doc) { return languages().includes(doc.languageId); }
+// files and untitled documents: not the git: or output: views of them
+function handles(doc) { return languages().includes(doc.languageId) && (!doc.uri.scheme || doc.uri.scheme === 'file' || doc.uri.scheme === 'untitled'); }
 
 async function check(doc) {
 	const cfg = vscode.workspace.getConfiguration('bombus', doc.uri);
 	if (!handles(doc) || !cfg.get('diagnostics')) { diagnostics.delete(doc.uri); return; }
 	const version = doc.version;
 	let r;
-	try { r = await run(doc, ['--check', ...(cfg.get('lint') ? ['--lint'] : []), '--name', '-'], doc.getText()); }
-	catch { return; }
-	if (doc.isClosed || doc.version !== version) return;
+	try { r = await run(doc, ['--check', ...(cfg.get('lint') ? ['--lint'] : []), '--name', '-'], doc.getText(), doc.uri.toString()); }
+	catch (e) { reportOnce(e); return; }
+	if (doc.isClosed || doc.version !== version || r.code === null) return;
+	if (r.skipped) { diagnostics.delete(doc.uri); return; }
 	const list = [];
 	for (const s of r.err.split(/\r?\n/)) {
 		const m = /^-:(\d+):(\d+): ([a-z]+): (.*)$/.exec(s);
@@ -169,15 +199,26 @@ async function check(doc) {
 }
 
 function later(doc) {
-	clearTimeout(timers.get(doc.uri.toString()));
-	timers.set(doc.uri.toString(), setTimeout(() => check(doc), 400));
+	const key = doc.uri.toString();
+	clearTimeout(timers.get(key));
+	timers.set(key, setTimeout(() => { timers.delete(key); if (!doc.isClosed) check(doc); }, 400));
 }
+function forget(doc) {
+	const key = doc.uri.toString();
+	clearTimeout(timers.get(key));
+	timers.delete(key);
+	const p = running.get(key);
+	if (p) p.kill();
+	running.delete(key);
+	diagnostics.delete(doc.uri);
+}
+function deactivate() { for (const t of timers.values()) clearTimeout(t); timers.clear(); for (const p of running.values()) p.kill(); running.clear(); }
 
 function activate(context) {
 	state = context.workspaceState;
 	item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 90);
 	item.command = 'bombus.selectDialect';
-	const sql = languages().map(language => ({ language }));
+	const sql = languages().flatMap(language => ['file', 'untitled'].map(scheme => ({ language, scheme })));
 	context.subscriptions.push(
 		diagnostics, item,
 		vscode.commands.registerCommand('bombus.selectDialect', pickDialect),
@@ -188,11 +229,11 @@ function activate(context) {
 		vscode.workspace.onDidOpenTextDocument(check),
 		vscode.workspace.onDidSaveTextDocument(check),
 		vscode.workspace.onDidChangeTextDocument(e => { if (handles(e.document)) later(e.document); }),
-		vscode.workspace.onDidCloseTextDocument(doc => diagnostics.delete(doc.uri)),
+		vscode.workspace.onDidCloseTextDocument(forget),
 		vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('bombus')) { showDialect(); vscode.workspace.textDocuments.forEach(check); } }),
 	);
 	showDialect();
 	vscode.workspace.textDocuments.forEach(check);
 }
 
-module.exports = { activate, deactivate() {} };
+module.exports = { activate, deactivate };

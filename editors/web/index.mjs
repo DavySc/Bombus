@@ -20,7 +20,7 @@ const OPT_TEMPLATE = 1, OPT_DB2 = 0x10, OPT_PG = 0x20;
 const DIALECTS = { tsql: 0, 't-sql': 0, mssql: 0, db2: OPT_DB2, pg: OPT_PG, postgresql: OPT_PG };
 
 // the severities the VS Code extension gives (editors/vscode/extension.js)
-const ERROR = new Set(['parse', 'unclosed', 'encoding', 'format']);
+const ERROR = new Set(['parse', 'unclosed', 'encoding', 'format', 'depth']);
 const WARNING = new Set(['long', 'caps', 'or', 'declare', 'columns', 'comment']);
 
 function options(o = {}) {

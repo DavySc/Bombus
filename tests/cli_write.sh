@@ -79,5 +79,47 @@ printf 'select a,b from t\nselect   c,d   from u\nselect   e,f   from v\n' > "$D
 printf 'select a,b from t\nselect from from from )\nselect e from v\n' > "$D/n.sql"
 "$BIN" --lines 3:3 "$D/n.sql" >/dev/null 2>&1; [ $? -eq 0 ] || bad "--lines: a broken statement outside the range counts"
 "$BIN" --lines 2:2 "$D/n.sql" >/dev/null 2>&1; [ $? -eq 1 ] || bad "--lines: a broken statement inside the range does not count"
+# 9. --max-bytes refuses a larger text and leaves the file alone
+printf 'select   a   from t
+' > "$D/big.sql"; cp "$D/big.sql" "$D/big.keep"
+"$BIN" -w --max-bytes 5 "$D/big.sql" 2>/dev/null; [ $? -eq 2 ] || bad "--max-bytes: not exit 2"
+cmp -s "$D/big.sql" "$D/big.keep" || bad "--max-bytes: the file changed"
+"$BIN" --max-bytes 5 - < "$D/big.keep" >/dev/null 2>&1; [ $? -eq 2 ] || bad "--max-bytes: stdin not exit 2"
+"$BIN" --max-bytes 1000 - < "$D/big.keep" >/dev/null 2>&1; [ $? -eq 0 ] || bad "--max-bytes: a small text is refused"
+# 10. --today pins the date the version lint judges by
+printf "select 'a' || 'b'
+" > "$D/v.sql"
+"$BIN" --check --lint --today 20261204 "$D/v.sql" 2>&1 >/dev/null | grep -q "version" || bad "--today 20261204: no version finding for ||"
+"$BIN" --check --lint --today 20280112 "$D/v.sql" 2>&1 >/dev/null | grep -q "version" && bad "--today 20280112: a version finding for ||"
+"$BIN" --today 2028 "$D/v.sql" >/dev/null 2>&1; [ $? -eq 2 ] || bad "--today 2028 is not exit 2"
+# 11. `--` ends the options; an option without its value says so
+printf 'select  a\n' > "$D/dash.sql"
+"$BIN" -w -- "$D/dash.sql" >/dev/null 2>&1; [ "$(cat "$D/dash.sql")" = "select a" ] || bad "--: the file after it was not formatted"
+"$BIN" --dialect 2>&1 | grep -q "needs a value" || bad "a trailing --dialect does not say it needs a value"
+# 12. --sarif: one SARIF 2.1.0 document on stdout; --tab-width and --max-nesting
+printf 'select a,b\nfrom t\nwhere x=1 or y=2\nselect from from )\n' > "$D/s.sql"
+"$BIN" --check --lint --sarif "$D/s.sql" > "$D/s.sarif" 2>"$D/s.err"; [ $? -eq 1 ] || bad "--sarif: not exit 1 with findings"
+[ ! -s "$D/s.err" ] || bad "--sarif: something on stderr"
+if command -v python >/dev/null 2>&1; then
+	python -c "
+import json, sys
+d = json.load(open(sys.argv[1]))
+r = d['runs'][0]
+assert d['version'] == '2.1.0' and r['tool']['driver']['name'] == 'Bombus'
+ids = {x['id'] for x in r['tool']['driver']['rules']}
+levels = set()
+for x in r['results']:
+    assert x['ruleId'] in ids and x['message']['text']
+    g = x['locations'][0]['physicalLocation']
+    assert g['region']['startLine'] >= 1 and g['region']['startColumn'] >= 1 and g['artifactLocation']['uri']
+    levels.add(x['level'])
+assert {'warning', 'note', 'error'} <= levels, levels
+" "$D/s.sarif" || bad "--sarif: not a valid document"
+fi
+"$BIN" --check --sarif "$D/dash.sql" | grep -q '"results":\[' || bad "--sarif: a clean file has no results array"
+"$BIN" --sarif "$D/s.sql" >/dev/null 2>&1; [ $? -eq 2 ] || bad "--sarif without --check is not exit 2"
+"$BIN" --check --sarif --json "$D/s.sql" >/dev/null 2>&1; [ $? -eq 2 ] || bad "--sarif with --json is not exit 2"
+"$BIN" --tab-width 0 "$D/s.sql" >/dev/null 2>&1; [ $? -eq 2 ] || bad "--tab-width 0 is not exit 2"
+"$BIN" --max-nesting 9999 "$D/s.sql" >/dev/null 2>&1; [ $? -eq 2 ] || bad "--max-nesting 9999 is not exit 2"
 [ $fail -eq 0 ] && echo "cli: all passed"
 exit $fail

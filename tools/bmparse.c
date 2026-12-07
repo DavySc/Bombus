@@ -10,7 +10,7 @@
                                      formats each path in LIST, writes each changed
                                      text to DIR (by its file name), prints totals and
                                      the reasons texts were kept as written
-   -t: the texts are code-generator templates (BM_OPT_TEMPLATE); --db2, --pg first: the dialect */
+   -t: the texts are code-generator templates (OPT_TEMPLATE); --db2, --pg first: the dialect */
 #include <stdio.h>
 #ifdef _WIN32
 #include <fcntl.h>
@@ -20,17 +20,38 @@
 #include <string.h>
 #include "bombus.h"
 
+/* options from the bit flags this program takes on its command line (1 template, 0x10 Db2, 0x20 PostgreSQL, 0x100 unverified) */
+enum { OPT_TEMPLATE = 1, OPT_DIALECT = 0x30, OPT_DB2 = 0x10, OPT_PG = 0x20, OPT_UNVERIFIED = 0x100 };
+static const BmOptions *OPT(unsigned bits)
+{
+	static BmOptions ring[16];
+	static unsigned next;
+	BmOptions *o = &ring[next++ & 15];
+	*o = (BmOptions)BM_OPTIONS_INIT;
+	o->flags = (bits & OPT_TEMPLATE ? BM_TEMPLATE : 0) | (bits & OPT_UNVERIFIED ? BM_UNVERIFIED : 0);
+	o->dialect = (bits & OPT_DIALECT) == OPT_DB2 ? BM_DB2 : (bits & OPT_DIALECT) == OPT_PG ? BM_PG : (bits & OPT_DIALECT) == 0 ? BM_TSQL : -1;
+	return o;
+}
+
 static char *slurp(const char *path, size_t *n)
 {
 	FILE *f = fopen(path, "rb");
 	if (!f) return NULL;
-	fseek(f, 0, SEEK_END);
-	long len = ftell(f);
-	fseek(f, 0, SEEK_SET);
-	char *b = malloc((size_t)len + 1);
-	if (!b) { fclose(f); return NULL; }
-	*n = fread(b, 1, (size_t)len, f);
+	size_t cap = 1 << 16, len = 0;   /* a read loop: ftell is no size for a pipe or a directory */
+	char *b = malloc(cap + 1);
+	while (b) {
+		size_t k = fread(b + len, 1, cap - len, f);
+		len += k;
+		if (len < cap) break;
+		char *nb = realloc(b, (cap *= 2) + 1);
+		if (!nb) { free(b); b = NULL; }
+		else b = nb;
+	}
+	if (b && ferror(f)) { free(b); b = NULL; }
 	fclose(f);
+	if (!b) return NULL;
+	b[len] = 0;
+	*n = len;
 	return b;
 }
 
@@ -68,7 +89,7 @@ static int check(unsigned opts)
 		BmFinding *f = NULL;
 		size_t nf = 0;
 		BmCheckStats st;
-		if (bm_check(b, n, NULL, opts, &f, &nf, &st) < 0) { fprintf(stderr, "out of memory: %s\n", path); return 2; }
+		if (bm_check(b, n, OPT(opts), &f, &nf, &st) < 0) { fprintf(stderr, "out of memory: %s\n", path); return 2; }
 		files++;
 		size_t layout = 0;
 		tot.lines += st.lines, tot.code_lines += st.code_lines, tot.skipped_lines += st.skipped_lines, tot.generic_lines += st.generic_lines;
@@ -115,7 +136,7 @@ static int format_file(const char *path, unsigned opts)
 	char *o;
 	size_t on, nf;
 	BmFinding *f;
-	if (bm_format(b, n, NULL, opts, &o, &on, &f, &nf) < 0) { fprintf(stderr, "out of memory\n"); return 2; }
+	if (bm_format(b, n, OPT(opts), &o, &on, &f, &nf) < 0) { fprintf(stderr, "out of memory\n"); return 2; }
 	fwrite(o, 1, on, stdout);
 	size_t pos = 0, line = 1, lstart = 0;
 	fflush(stdout);
@@ -141,7 +162,7 @@ static int format_list(const char *dir, unsigned opts)
 		char *o;
 		size_t on, nf;
 		BmFinding *f;
-		if (bm_format(b, n, NULL, opts, &o, &on, &f, &nf) < 0) { fprintf(stderr, "out of memory: %s\n", path); return 2; }
+		if (bm_format(b, n, OPT(opts), &o, &on, &f, &nf) < 0) { fprintf(stderr, "out of memory: %s\n", path); return 2; }
 		files++;
 		int failed = 0;
 		size_t pos = 0, line = 1, lstart = 0, nformat = 0;
@@ -193,15 +214,15 @@ int main(int argc, char **argv)
 #ifdef _WIN32
 	_setmode(_fileno(stdout), _O_BINARY);   /* --format writes the text's own line breaks */
 #endif
-	if (argc > 1 && !strcmp(argv[1], "--db2")) opts |= BM_OPT_DB2, argc--, argv++;
-	if (argc > 1 && !strcmp(argv[1], "--pg")) opts |= BM_OPT_PG, argc--, argv++;
-	if (argc > 1 && !strcmp(argv[1], "-t")) opts |= BM_OPT_TEMPLATE, argc--, argv++;
-	if (argc > 1 && !strcmp(argv[1], "-u")) opts |= BM_OPT_UNVERIFIED, argc--, argv++;   /* debugging: no verification */
+	if (argc > 1 && !strcmp(argv[1], "--db2")) opts |= OPT_DB2, argc--, argv++;
+	if (argc > 1 && !strcmp(argv[1], "--pg")) opts |= OPT_PG, argc--, argv++;
+	if (argc > 1 && !strcmp(argv[1], "-t")) opts |= OPT_TEMPLATE, argc--, argv++;
+	if (argc > 1 && !strcmp(argv[1], "-u")) opts |= OPT_UNVERIFIED, argc--, argv++;   /* debugging: no verification */
 	if (argc == 3 && !strcmp(argv[1], "--tree")) {
 		size_t n;
 		char *b = slurp(argv[2], &n);
 		if (!b) { perror(argv[2]); return 2; }
-		int r = bm_dump_tree(b, n, NULL, opts, out, NULL);
+		int r = bm_dump_tree(b, n, OPT(opts), out, NULL);
 		free(b);
 		return r ? 2 : 0;
 	}
@@ -221,7 +242,7 @@ int main(int argc, char **argv)
 		BmStats st;
 		BmFinding *f = NULL;
 		size_t nf = 0;
-		if (bm_parse_stats(b, n, NULL, opts, &st, &f, &nf) < 0) { fprintf(stderr, "out of memory: %s\n", path); return 2; }
+		if (bm_parse_stats(b, n, OPT(opts), &st, &f, &nf) < 0) { fprintf(stderr, "out of memory: %s\n", path); return 2; }
 		files++;
 		clean += st.failed == 0;
 		tot.statements += st.statements, tot.parsed += st.parsed, tot.generic += st.generic, tot.failed += st.failed;

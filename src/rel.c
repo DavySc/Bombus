@@ -20,7 +20,33 @@ typedef struct {
 	const Facts *f;
 	const uint8_t *brk;
 	Rel *r;
+	struct { const char *p; uint16_t id; } tab[512];   /* the messages by address (they are string literals) */
 } R;
+
+/* the id of a message (1 + its index in rel->msgs); 0 for none, and when there are too many */
+static uint16_t intern(R *r, const char *why)
+{
+	if (!why) return 0;
+	size_t h = ((uintptr_t)why >> 3) & 511;
+	for (size_t k = 0; k < 512; k++, h = (h + 1) & 511) {
+		if (r->tab[h].p == why) return r->tab[h].id;
+		if (!r->tab[h].p) {
+			Rel *rel = r->r;
+			if (rel->nmsgs == rel->cmsgs) {
+				size_t c = rel->cmsgs ? rel->cmsgs * 2 : 64;
+				const char **nm = r->m->al.realloc(r->m->al.ctx, (void *)rel->msgs, c * sizeof *nm);
+				if (!nm) { r->m->oom = 1; return 0; }
+				rel->msgs = nm, rel->cmsgs = c;
+			}
+			if (rel->nmsgs >= 65534) return 0;
+			rel->msgs[rel->nmsgs++] = why;
+			r->tab[h].p = why, r->tab[h].id = (uint16_t)rel->nmsgs;
+			return r->tab[h].id;
+		}
+	}
+	return 0;
+}
+const char *bm_rel_why(const Rel *r, size_t t) { return r->why[t] ? r->msgs[r->why[t] - 1] : NULL; }
 
 static int is_comment_kind(int k) { return k == T_LCOMMENT || k == T_BCOMMENT; }
 static int tkw(const Bm *m, size_t t) { return t < m->nt && m->t[t].kind == T_WORD ? m->t[t].kw : 0; }
@@ -36,6 +62,19 @@ static int tkind_before(const Bm *m, size_t t)
 {
 	while (t-- > 0) if (!is_comment_kind(m->t[t].kind)) return m->t[t].kind;
 	return -1;
+}
+int bm_eol(const Bm *m, size_t *lone)
+{
+	int crlf = -1;
+	if (lone) *lone = 0;
+	for (size_t t = 0; t <= m->nt; t++) {
+		size_t e = t < m->nt ? m->t[t].s : m->len;
+		for (size_t i = t ? m->t[t - 1].e : 0; i < e; i++) {
+			if (m->src[i] == '\r' && (i + 1 >= m->len || m->src[i + 1] != '\n')) { if (lone && !*lone) *lone = i + 1; }
+			else if (m->src[i] == '\n' && crlf < 0) crlf = i > 0 && m->src[i - 1] == '\r';
+		}
+	}
+	return crlf > 0;
 }
 int bm_is_stmt(int k)
 {
@@ -88,7 +127,7 @@ static void set(R *r, size_t t, int kind, size_t anchor, int32_t delta, const ch
 	const Bm *m = r->m;
 	if (t >= m->nt) return;
 	if (bm_glued_semi(m, r->brk, t)) t--;
-	r->r->kind[t] = (uint8_t)kind, r->r->anchor[t] = (uint32_t)anchor, r->r->delta[t] = delta, r->r->why[t] = why;
+	r->r->kind[t] = (uint8_t)kind, r->r->anchor[t] = (uint32_t)anchor, r->r->delta[t] = delta, r->r->why[t] = intern(r, why);
 }
 static void set_node(R *r, size_t i, int kind, size_t anchor, int32_t delta, const char *why)
 {
@@ -469,8 +508,8 @@ int bm_relations(Bm *m, const Facts *f, const uint8_t *brk, Rel *rel)
 	if (!rel->kind || !rel->anchor || !rel->delta || !rel->why || !rel->lfirst) { m->oom = 1; bm_relations_free(m, rel); return -1; }
 	memset(rel->kind, REL_NONE, nt + 1);
 	for (size_t t = 0; t < nt; t++) rel->lfirst[t] = (uint32_t)(t == 0 || brk[t] ? t : rel->lfirst[t - 1]);
-	for (size_t t = 0; t <= nt; t++) rel->anchor[t] = 0, rel->delta[t] = 0, rel->why[t] = NULL;
-	R r = { m, f, brk, rel };
+	for (size_t t = 0; t <= nt; t++) rel->anchor[t] = 0, rel->delta[t] = 0, rel->why[t] = 0;
+	R r = { m, f, brk, rel, { { NULL, 0 } } };
 	relations(&r);
 	return 0;
 }
@@ -481,6 +520,7 @@ void bm_relations_free(Bm *m, Rel *rel)
 	m->al.realloc(m->al.ctx, rel->anchor, 0);
 	m->al.realloc(m->al.ctx, rel->delta, 0);
 	m->al.realloc(m->al.ctx, (void *)rel->why, 0);
+	m->al.realloc(m->al.ctx, (void *)rel->msgs, 0);
 	m->al.realloc(m->al.ctx, rel->lfirst, 0);
 	memset(rel, 0, sizeof *rel);
 }

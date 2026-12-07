@@ -2,7 +2,7 @@
   "name": "bombus",
   "displayName": "Bombus",
   "description": "Formats T-SQL in the Bombus code style",
-  "version": "0.4.3",
+  "version": "0.5.0",
   "publisher": "local",
   "private": true,
   "engines": {
@@ -15,9 +15,14 @@
   "main": "./extension.js",
   "activationEvents": [
     "onLanguage:sql",
-    "onLanguage:oracle-sql",
-    "onStartupFinished"
+    "onLanguage:oracle-sql"
   ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "A workspace cannot make Bombus run its own program: bombus.path is read from your user settings only."
+    }
+  },
   "contributes": {
     "commands": [
       {
@@ -35,6 +40,7 @@
         "bombus.path": {
           "type": "string",
           "default": "",
+          "scope": "machine",
           "description": "The bombus command (a path, or a name on PATH). Empty: the one bundled with the extension."
         },
         "bombus.template": {
@@ -58,6 +64,12 @@
           "default": "tsql",
           "scope": "resource",
           "description": "The SQL dialect of the files (set it per folder or workspace). The style is the T-SQL one wherever the dialects agree."
+        },
+        "bombus.maxFileSize": {
+          "type": "number",
+          "default": 5000000,
+          "scope": "resource",
+          "description": "Skip formatting and diagnostics for a document larger than this many bytes (0 = no limit). Bombus needs about 30 times the text in memory."
         },
         "bombus.diagnostics": {
           "type": "boolean",

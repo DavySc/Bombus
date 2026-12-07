@@ -6,6 +6,25 @@
 #include <stdint.h>
 #include "bombus.h"
 
+/* the option bits of the internals (Bm.opts), and the conversion the tools and tests use */
+enum { BM_OPT_TEMPLATE = 1, BM_OPT_DB2 = 0x10, BM_OPT_PG = 0x20, BM_OPT_DIALECT = 0x30, BM_OPT_UNVERIFIED = 0x100 };
+BmOptions bm_options_from_bits(unsigned bits);
+/* for the tools and tests, which pass the option bits: a pointer to options made from them (the last 16 stay valid) */
+static inline const BmOptions *bm_opts_ring(unsigned bits, long today, const BmAlloc *al)
+{
+	static BmOptions ring[16];
+	static unsigned next;
+	BmOptions *o = &ring[next++ & 15];
+	*o = bm_options_from_bits(bits);
+	o->today = today;
+	if (al) o->alloc = *al;
+	return o;
+}
+#define OPT(bits) bm_opts_ring((bits), 0, NULL)
+#define OPTA(bits, al) bm_opts_ring((bits), 0, (al))
+#define OPTT(bits, today) bm_opts_ring((bits), (today), NULL)
+#define OPTTA(bits, today, al) bm_opts_ring((bits), (today), (al))
+
 /* ---- tokens ---- */
 enum {
 	T_WORD,      /* identifier or keyword, unquoted (also #temp and $action) */
@@ -68,14 +87,22 @@ typedef struct {
 enum { NF_ERROR = 1, NF_TEMPLATE = 2 };   /* subtree has a parse problem / holds a template parameter */
 
 typedef struct {
-	BmAlloc al;
+	BmAlloc al;        /* what the library allocates with: the caller's, minus the free of NULL */
+	BmAlloc user;      /* the caller's */
 	const char *src;
 	size_t len;
 	Tok *t;    size_t nt, ct;
 	Node *n;   size_t nn, cn;
 	BmFinding *f; size_t nf, cf;
 	int oom;
-	unsigned opts;     /* BM_OPT_* */
+	unsigned opts;     /* BM_OPT_*: from BmOptions.flags and .dialect */
+	long today;         /* YYYYMMDD the version lint judges by; 0: the system clock (bm_today) */
+	int maxdepth;      /* BmOptions.max_nesting, max_expansion, tab_width, with the defaults filled in */
+	unsigned maxexp, tab;
+	int (*cancel)(void *ctx);
+	void *cancel_ctx;
+	unsigned polls;    /* statements parsed, for polling cancel every 64th */
+	int bad, toobig, canceled;   /* why a call stopped: invalid options, a text of 4 GiB, BmOptions.cancel */
 	const uint8_t *keep;   /* per token, or NULL: kept as written (a statement the formatter gave up on) */
 } Bm;
 
@@ -147,13 +174,21 @@ typedef struct {
 	uint8_t *kind;            /* per token: REL_* */
 	uint32_t *anchor;         /* the token whose column it derives from */
 	int32_t *delta;
-	const char **why;         /* the rule's message */
+	uint16_t *why;            /* per token: the rule's message, 1 + its index in msgs (0: none) */
+	const char **msgs;        /* the distinct messages */
+	size_t nmsgs, cmsgs;
 	uint32_t *lfirst;         /* per token: the first token of its line (for the brk the table was built on) */
 } Rel;
 int bm_relations(Bm *m, const Facts *f, const uint8_t *brk, Rel *r);
 void bm_relations_free(Bm *m, Rel *r);
+const char *bm_rel_why(const Rel *r, size_t t);   /* the message of token t's relation, or NULL */
 int32_t bm_rel_col(const Bm *m, const Rel *r, const uint8_t *brk, const int32_t *col, size_t t);
 int bm_is_stmt(int kind);
+/* tok.c: the width model: tabs go to the next multiple of Bm.tab, wide characters take 2 columns, combining 0 */
+uint32_t bm_col_step(const char *s, size_t avail, size_t *len, uint32_t col, unsigned tab);
+uint32_t bm_col_after(const char *s, size_t n, uint32_t col, unsigned tab);
+/* the file's line end: 1 CRLF, 0 LF (the first line break between tokens decides); *lone: the offset+1 of a CR that is no part of a CRLF between tokens, else 0 */
+int bm_eol(const Bm *m, size_t *lone);
 int bm_glued_semi(const Bm *m, const uint8_t *brk, size_t t);
 size_t bm_line_first(const uint8_t *brk, size_t t);
 int bm_ends_line(const Bm *m, const uint8_t *brk, size_t t);

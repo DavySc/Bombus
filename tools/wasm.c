@@ -14,6 +14,19 @@
 #include <string.h>
 #include "bombus.h"
 
+/* options from the bit flags this program takes on its command line (1 template, 0x10 Db2, 0x20 PostgreSQL, 0x100 unverified) */
+enum { OPT_TEMPLATE = 1, OPT_DIALECT = 0x30, OPT_DB2 = 0x10, OPT_PG = 0x20, OPT_UNVERIFIED = 0x100 };
+static const BmOptions *OPT(unsigned bits)
+{
+	static BmOptions ring[16];
+	static unsigned next;
+	BmOptions *o = &ring[next++ & 15];
+	*o = (BmOptions)BM_OPTIONS_INIT;
+	o->flags = (bits & OPT_TEMPLATE ? BM_TEMPLATE : 0) | (bits & OPT_UNVERIFIED ? BM_UNVERIFIED : 0);
+	o->dialect = (bits & OPT_DIALECT) == OPT_DB2 ? BM_DB2 : (bits & OPT_DIALECT) == OPT_PG ? BM_PG : (bits & OPT_DIALECT) == 0 ? BM_TSQL : -1;
+	return o;
+}
+
 #ifdef __wasm32__
 #define EXPORT(name) __attribute__((export_name(name)))
 #else   /* a host build (an editor's language server): plain functions */
@@ -57,7 +70,7 @@ EXPORT("wasm_format") WasmResult *wasm_format(const char *src, size_t len, unsig
 	char *o;
 	size_t on, nf;
 	BmFinding *fs;
-	if (bm_format(src, len, NULL, opts, &o, &on, &fs, &nf) < 0) { free(r); return NULL; }
+	if (bm_format(src, len, OPT(opts), &o, &on, &fs, &nf) < 0) { free(r); return NULL; }
 	r->text = o, r->textlen = (uint32_t)on, r->findings = fs, r->nfindings = (uint32_t)nf;
 	for (size_t k = 0; k < nf; k++) if (fs[k].rule < BM_WHITESPACE) r->status = 1;
 	if (!range) a = 0, z = len;
@@ -65,7 +78,7 @@ EXPORT("wasm_format") WasmResult *wasm_format(const char *src, size_t len, unsig
 	if (z > len) z = len;
 	if (z < a) z = a;
 	size_t oa, oz;
-	if (bm_edit(src, len, o, on, NULL, opts, &a, &z, &oa, &oz) < 0) { wasm_free_result(r); return NULL; }
+	if (bm_edit(src, len, o, on, OPT(opts), &a, &z, &oa, &oz) < 0) { wasm_free_result(r); return NULL; }
 	r->a = (uint32_t)a, r->z = (uint32_t)z, r->oa = (uint32_t)oa, r->oz = (uint32_t)oz;
 	return r;
 }
@@ -77,7 +90,7 @@ EXPORT("wasm_check") WasmResult *wasm_check(const char *src, size_t len, unsigne
 	if (!r) return NULL;
 	BmFinding *fs;
 	size_t nf;
-	if (bm_check(src, len, NULL, opts, &fs, &nf, NULL) < 0) { free(r); return NULL; }
+	if (bm_check(src, len, OPT(opts), &fs, &nf, NULL) < 0) { free(r); return NULL; }
 	r->findings = fs, r->nfindings = (uint32_t)nf;
 	for (size_t k = 0; k < nf; k++) if (!bm_rule_is_lint(fs[k].rule)) r->status = 1;
 	return r;

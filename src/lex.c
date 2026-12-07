@@ -17,6 +17,11 @@ static int namech(int c)
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '@'
 	    || c == '#' || c == '$' || c >= 0x80;
 }
+static int at_line_start(const char *s, size_t i)
+{
+	while (i && (s[i - 1] == ' ' || s[i - 1] == '\t')) i--;
+	return !i || s[i - 1] == '\n';
+}
 static int digit(int c) { return c >= '0' && c <= '9'; }
 static int hexdigit(int c) { return digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
 static int letter(int c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 0x80; }
@@ -135,7 +140,7 @@ static size_t find_tag(const char *s, size_t len, size_t from, const char *tag, 
 	for (size_t j = from; j + n <= len; j++) if (s[j] == '$' && !memcmp(s + j, tag, n)) return j;
 	return SIZE_MAX;
 }
-static int ci_eq(const char *s, size_t n, const char *w) { size_t k = strlen(w); if (n != k) return 0; for (size_t i = 0; i < n; i++) if ((s[i] | 32) != w[i]) return 0; return 1; }
+static int ci_eq(const char *s, size_t n, const char *w) { size_t k = strlen(w); if (n != k) return 0; for (size_t i = 0; i < n; i++) if ((s[i] >= 'A' && s[i] <= 'Z' ? s[i] + 32 : s[i]) != w[i]) return 0; return 1; }   /* letters only: '_' | 32 is not '_' */
 /* a LANGUAGE's name (a word, 'name' or "name") is sql or plpgsql */
 static int code_language(const char *s, size_t n)
 {
@@ -343,6 +348,11 @@ static int lex(Bm *m, size_t i, size_t len, int *nul)
 			    || (c == '=' && d == '>' && (m->opts & BM_OPT_DIALECT)))   /* Db2: f(name => value) */
 				e++;
 			kind = T_OP;
+		} else if (pg && c == '\\' && at_line_start(s, i)) {
+			/* psql's meta-command: a word that runs to the end of the line, kept as written */
+			while (e < len && s[e] != '\n' && s[e] != '\r') e++;
+			while (e > i + 1 && (s[e - 1] == ' ' || s[e - 1] == '\t')) e--;
+			kind = T_WORD;
 		} else {
 			/* a byte SQL Server does not read: a whole UTF-8 sequence */
 			while (e < len && ((unsigned char)s[e] & 0xC0) == 0x80) e++;

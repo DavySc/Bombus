@@ -10,6 +10,9 @@
    - no crash (a signal handler writes the input to DIR/crash.sql);
    - bm_format returns 0 and its result formats to itself: fmt(fmt(x)) =
      fmt(x) (from outside, without the statements a first call kept);
+   - the checker and the formatter agree: when formatting changes the text,
+     bm_check reports a finding that is not lint (a --check gate must not pass
+     a file that -w then rewrites);
    and it reports the slowest call. An iteration is reproducible from the seed
    and its number: -i ITERATION runs that one alone and writes its input to
    DIR/input.sql. Built with -fsanitize=undefined -fsanitize-trap=undefined by
@@ -25,13 +28,21 @@ static char *slurp(const char *path, size_t *n)
 {
 	FILE *f = fopen(path, "rb");
 	if (!f) return NULL;
-	fseek(f, 0, SEEK_END);
-	long len = ftell(f);
-	fseek(f, 0, SEEK_SET);
-	char *b = malloc((size_t)len + 1);
-	if (!b) { fclose(f); return NULL; }
-	*n = fread(b, 1, (size_t)len, f);
+	size_t cap = 1 << 16, len = 0;   /* a read loop: ftell is no size for a pipe or a directory */
+	char *b = malloc(cap + 1);
+	while (b) {
+		size_t k = fread(b + len, 1, cap - len, f);
+		len += k;
+		if (len < cap) break;
+		char *nb = realloc(b, (cap *= 2) + 1);
+		if (!nb) { free(b); b = NULL; }
+		else b = nb;
+	}
+	if (b && ferror(f)) { free(b); b = NULL; }
 	fclose(f);
+	if (!b) return NULL;
+	b[len] = 0;
+	*n = len;
 	return b;
 }
 
@@ -76,7 +87,7 @@ static void on_crash(int sig)
 
 static const char *const pieces[] = {
 	"(", ")", "((", "))", ",", ";", ".", "'", "''", "\"", "[", "]", "]]", "--", "-- x\n", "/*", "*/", "/* c */",
-	"\n", "\r\n", "\r", "\t", "  ", "    ", "\n\n\n", "@", "@@", "@x", "#t", "N'", "0x", "1e", "=", "<>", "::",
+	"\n", "\r\n", "\r", "\t", "\f", "\v", "\n\r\n", "  ", "    ", "\n\n\n", "@", "@@", "@x", "#t", "N'", "0x", "1e", "=", "<>", "::",
 	"+", "-", "*", "/", "%", "&", "|", "^", "~", "!", "<", ">", ":", "\xC3\xA9", "\xEF\xBB\xBF", "\xFF", "\0",
 	" select ", " from ", " where ", " and ", " or ", " join ", " on ", " begin ", " end ", " case ", " when ",
 	" then ", " else ", " if ", " while ", " union all ", " with ", " as ", " exists ", " not ", " in ", " set ",
@@ -170,7 +181,7 @@ int main(int argc, char **argv)
 	}
 	if (!nfiles) { fprintf(stderr, "no files\n"); return 2; }
 	Buf x = { 0 };
-	size_t bad = 0, kept = 0, partly = 0;
+	size_t bad = 0, kept = 0, partly = 0, disagree = 0;
 	double slowest = 0;
 	long slowest_at = -1;
 	for (long it = only >= 0 ? only : 0; it < (only >= 0 ? only + 1 : iterations); it++) {
@@ -182,17 +193,24 @@ int main(int argc, char **argv)
 		if (only >= 0) write_file(cur_dir, "input.sql", cur_text, cur_n);
 		double t0 = now();
 		BmFinding *fs;
-		size_t nf;
-		if (bm_check(cur_text, cur_n, NULL, opts, &fs, &nf, NULL) < 0) { printf("iteration %ld: check out of memory\n", it); bad++; }
-		else bm_free_findings(NULL, fs);
+		size_t nf, style = 0;
+		if (bm_check(cur_text, cur_n, OPT(opts), &fs, &nf, NULL) < 0) { printf("iteration %ld: check out of memory\n", it); bad++; }
+		else {
+			for (size_t i = 0; i < nf; i++) style += !bm_rule_is_lint(fs[i].rule);
+			bm_free_findings(NULL, fs);
+		}
 		char *o, *o2;
 		size_t on, on2, nformat = 0;
-		if (bm_format(cur_text, cur_n, NULL, opts, &o, &on, &fs, &nf) < 0) { printf("iteration %ld: format out of memory\n", it); bad++; continue; }
+		if (bm_format(cur_text, cur_n, OPT(opts), &o, &on, &fs, &nf) < 0) { printf("iteration %ld: format out of memory\n", it); bad++; continue; }
 		for (size_t i = 0; i < nf; i++) nformat += fs[i].rule == BM_FORMAT;
 		bm_free_findings(NULL, fs);
 		if (nformat) { if (on == cur_n && !memcmp(o, cur_text, on)) kept++; else partly++; }
+		if (!style && (on != cur_n || (on && memcmp(o, cur_text, on)))) {
+			disagree++;
+			if (disagree <= 200 || only >= 0) printf("iteration %ld (file %zu%s): the formatter changes the text, the checker finds nothing\n", it, f, (opts & BM_OPT_TEMPLATE) ? ", template" : "");
+		}
 		/* from outside: the result formats to itself */
-		if (bm_format(o, on, NULL, opts, &o2, &on2, &fs, &nf) < 0) { printf("iteration %ld: format out of memory\n", it); bad++; }
+		if (bm_format(o, on, OPT(opts), &o2, &on2, &fs, &nf) < 0) { printf("iteration %ld: format out of memory\n", it); bad++; }
 		else {
 			if (on2 != on || (on && memcmp(o, o2, on))) {
 				bad++;
@@ -206,7 +224,8 @@ int main(int argc, char **argv)
 		if (dt > slowest) slowest = dt, slowest_at = it;
 		if (only < 0 && (it + 1) % 5000 == 0) fprintf(stderr, "  %ld iterations\n", it + 1);
 	}
-	fprintf(stderr, "iterations %ld (files %zu, seed %llu): problems %zu; kept as written %zu, statements kept in %zu; slowest %.3f s (iteration %ld)\n",
-	        only >= 0 ? 1 : iterations, nfiles, (unsigned long long)seed, bad, kept, partly, slowest, slowest_at);
+	bad += disagree;
+	fprintf(stderr, "iterations %ld (files %zu, seed %llu): problems %zu (check and format disagree: %zu); kept as written %zu, statements kept in %zu; slowest %.3f s (iteration %ld)\n",
+	        only >= 0 ? 1 : iterations, nfiles, (unsigned long long)seed, bad, disagree, kept, partly, slowest, slowest_at);
 	return bad ? 1 : 0;
 }

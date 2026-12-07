@@ -48,6 +48,7 @@ typedef struct {
 	int32_t *col;             /* per token: its column in the output */
 	char *o; size_t no, co;   /* the output */
 	const char *eol; size_t eol_n;
+	size_t lead;              /* the line breaks before the first token, counted without the 255 limit */
 	int32_t cur;              /* the output's current column */
 	int32_t shift;            /* the kept range being written: how far its lines move */
 	size_t run_end;           /* the first token after the comment run line_col saw last */
@@ -146,10 +147,7 @@ static void put(P *p, const char *s, size_t n)
 	if (!GROW(m, p->o, p->no + n, p->co)) return;
 	memcpy(p->o + p->no, s, n);
 	p->no += n;
-	for (size_t i = 0; i < n; i++) {
-		if (s[i] == '\n') p->cur = 0;
-		else if (((unsigned char)s[i] & 0xC0) != 0x80) p->cur++;
-	}
+	p->cur = (int32_t)bm_col_after(s, n, (uint32_t)p->cur, m->tab);
 }
 static void spaces(P *p, int32_t n)
 {
@@ -257,7 +255,7 @@ static void write_text(P *p)
 			spaces(p, (int32_t)p->f.col[t] + p->shift < 0 ? 0 : (int32_t)p->f.col[t] + p->shift);
 		} else if (skip) put(p, s + gs, ge - gs);
 		else if (p->brk[t]) {
-			for (int k = 0; k < p->nl[t]; k++) put(p, p->eol, p->eol_n);
+			for (size_t k = 0, nl = t == 0 && p->nl[0] == 255 ? p->lead : p->nl[t]; k < nl; k++) put(p, p->eol, p->eol_n);
 			if (start) {
 				int32_t c = p->rel.kind[t] != REL_NONE ? bm_rel_col(m, &p->rel, p->brk, p->col, t) : (int32_t)p->f.col[t];
 				spaces(p, c < 0 ? 0 : c);
@@ -318,6 +316,7 @@ int bm_print(Bm *m, char **out, size_t *outlen, const char **fail)
 		size_t n = 0;
 		for (size_t b = t ? m->t[t - 1].e : 0; b < m->t[t].s; b++) n += m->src[b] == '\n';
 		p.nl[t] = (uint8_t)(n > 255 ? 255 : n);
+		if (!t) p.lead = n;   /* the leading blank lines are kept as many as there are, not 255 */
 		p.col[t] = 0;
 	}
 	for (int round = 0; ; round++) {
@@ -329,6 +328,8 @@ int bm_print(Bm *m, char **out, size_t *outlen, const char **fail)
 	if (evaluate(&p)) { r = -1; goto done; }
 	write_text(&p);
 	if (m->oom) { r = -1; goto done; }
+	if (!p.o && !GROW(m, p.o, p.no, p.co)) { r = -1; goto done; }   /* never NULL, even for no text */
+	p.o[p.no] = 0;   /* and NUL-terminated (not counted in *outlen) */
 	*out = p.o, *outlen = p.no, p.o = NULL;
 	r = 0;
 done:

@@ -1,6 +1,7 @@
 /* The context, memory and the parse entry points. */
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "bm.h"
 
 static void *std_realloc(void *ctx, void *p, size_t n)
@@ -10,13 +11,56 @@ static void *std_realloc(void *ctx, void *p, size_t n)
 	return realloc(p, n);
 }
 
-static void init(Bm *m, const char *src, size_t len, const BmAlloc *al, unsigned opts)
+/* the caller's allocator, without the free of NULL (p NULL, n 0): which is also what "allocate" with no size
+   would read as */
+static void *guard_realloc(void *ctx, void *p, size_t n)
+{
+	const BmAlloc *u = ctx;
+	if (!p && !n) return NULL;
+	return u->realloc(u->ctx, p, n);
+}
+
+/* the legacy option bits the internals still use (Bm.opts) from BmOptions: flags and dialect; for the
+   tools and tests that pass bits, the other way round */
+BmOptions bm_options_from_bits(unsigned bits)
+{
+	BmOptions o = BM_OPTIONS_INIT;
+	o.flags = (bits & BM_OPT_TEMPLATE ? BM_TEMPLATE : 0) | (bits & BM_OPT_UNVERIFIED ? BM_UNVERIFIED : 0);
+	unsigned d = bits & BM_OPT_DIALECT;
+	o.dialect = d == BM_OPT_DB2 ? BM_DB2 : d == BM_OPT_PG ? BM_PG : d == 0 ? BM_TSQL : -1;
+	if (bits & ~(unsigned)(BM_OPT_TEMPLATE | BM_OPT_DIALECT | BM_OPT_UNVERIFIED)) o.flags |= 0x8000;   /* an unknown bit: refused */
+	return o;
+}
+
+enum { DEFAULT_NESTING = 400, MAX_NESTING = 5000, DEFAULT_EXPANSION = 16, MAX_EXPANSION = 1000, DEFAULT_TAB = 4, MAX_TAB = 16 };
+
+/* reads the options (NULL: the defaults) into m; m->bad when they are not valid */
+static void init(Bm *m, const char *src, size_t len, const BmOptions *o)
 {
 	memset(m, 0, sizeof *m);
-	m->opts = opts;
-	m->al = al && al->realloc ? *al : (BmAlloc){ std_realloc, NULL };
+	BmOptions lo = BM_OPTIONS_INIT;
+	if (o) {
+		if (o->size < sizeof(size_t) + sizeof(unsigned)) m->bad = 1;   /* not made with BM_OPTIONS_INIT */
+		else memcpy(&lo, o, o->size < sizeof lo ? o->size : sizeof lo);
+	}
+	if ((lo.flags & ~(unsigned)(BM_TEMPLATE | BM_UNVERIFIED)) || lo.dialect < BM_TSQL || lo.dialect > BM_PG || lo.tab_width > MAX_TAB
+	    || lo.max_nesting > MAX_NESTING || lo.max_expansion > MAX_EXPANSION || (lo.today && (lo.today < 19000101 || lo.today > 99991231)))
+		m->bad = 1;
+	m->opts = (lo.flags & BM_TEMPLATE ? BM_OPT_TEMPLATE : 0) | (lo.flags & BM_UNVERIFIED ? BM_OPT_UNVERIFIED : 0)
+	        | (lo.dialect == BM_DB2 ? BM_OPT_DB2 : lo.dialect == BM_PG ? BM_OPT_PG : 0);
+	m->today = lo.today;
+	m->maxdepth = (int)(lo.max_nesting ? lo.max_nesting : DEFAULT_NESTING);
+	m->maxexp = lo.max_expansion ? lo.max_expansion : DEFAULT_EXPANSION;
+	m->tab = lo.tab_width ? lo.tab_width : DEFAULT_TAB;
+	m->cancel = lo.cancel, m->cancel_ctx = lo.cancel_ctx;
+	m->user = lo.alloc.realloc ? lo.alloc : (BmAlloc){ std_realloc, NULL };
+	m->al = (BmAlloc){ guard_realloc, &m->user };
 	m->src = src, m->len = len;
 }
+/* the error a failed call reports */
+static int code(const Bm *m) { return m->bad ? BM_EINVAL : m->toobig ? BM_ETOOBIG : m->canceled ? BM_ECANCELED : BM_ENOMEM; }
+
+const char *bm_version(void) { return "0.5.0"; }
 
 static void release(Bm *m, int keep_findings)
 {
@@ -44,17 +88,39 @@ void bm_finding(Bm *m, size_t at, int rule, const char *msg) { bm_finding_fix(m,
 
 /* lexes and parses; GROW leaves p NULL on failure, so the arrays are kept
    through temporaries */
+/* the arrays grew by doubling: give back what the tokens and nodes do not use (a quarter of them, on average) */
+static void trim(Bm *m)
+{
+	if (m->ct > m->nt && m->nt) { Tok *q = m->al.realloc(m->al.ctx, m->t, m->nt * sizeof *m->t); if (q) m->t = q, m->ct = m->nt; }
+	if (m->cn > m->nn && m->nn) { Node *q = m->al.realloc(m->al.ctx, m->n, m->nn * sizeof *m->n); if (q) m->n = q, m->cn = m->nn; }
+}
 static int run(Bm *m)
 {
-	if (m->len > UINT32_MAX - 1) return -1;
+	if (m->bad) return -1;
+	if (m->len > UINT32_MAX - 1) { m->toobig = 1; return -1; }
 	if (bm_lex(m) < 0 || m->oom) return -1;
-	return bm_parse(m);
+	int r = bm_parse(m);
+	trim(m);
+	return r;
+}
+/* verify() frees the input's tokens and tree while it checks the output (the output's take their place in
+   memory); they are lexed and parsed again, the same, when a failure needs them: 0 when they are there */
+static int rebuild(Bm *m)
+{
+	if (m->t) return 0;
+	size_t nt = m->nt, nn = m->nn, nf = m->nf;
+	m->nt = m->nn = 0, m->ct = m->cn = 0;
+	if (run(m)) return -1;
+	m->nf = nf;   /* its findings are the ones it has */
+	return m->nt == nt && m->nn == nn ? 0 : -1;
 }
 
 int bm_open(Bm *m, const char *src, size_t len, const BmAlloc *al, unsigned opts)
 {
-	init(m, src, len, al, opts);
-	return run(m);
+	BmOptions o = bm_options_from_bits(opts);
+	if (al) o.alloc = *al;
+	init(m, src, len, &o);
+	return run(m) ? code(m) : 0;
 }
 void bm_close(Bm *m) { release(m, 0); }
 
@@ -71,10 +137,12 @@ static int statement_kind(int k)
 	return 0;
 }
 
-int bm_parse_stats(const char *src, size_t len, const BmAlloc *al, unsigned opts, BmStats *st, BmFinding **findings, size_t *nfindings)
+int bm_parse_stats(const char *src, size_t len, const BmOptions *opt, BmStats *st, BmFinding **findings, size_t *nfindings)
 {
 	Bm m;
-	init(&m, src, len, al, opts);
+	BmStats local;
+	init(&m, src, len, opt);
+	if (!st) st = &local;
 	memset(st, 0, sizeof *st);
 	int r = run(&m);
 	if (!r) {
@@ -88,23 +156,41 @@ int bm_parse_stats(const char *src, size_t len, const BmAlloc *al, unsigned opts
 		}
 		st->tokens = m.nt, st->nodes = m.nn;
 	}
-	if (findings) { *findings = m.f, *nfindings = m.nf; }
-	release(&m, findings != NULL);
-	return r;
+	/* on -1 nothing is the caller's: no findings come back (the same for every function here) */
+	int keep = findings && nfindings && !r;
+	if (findings) *findings = keep ? m.f : NULL;
+	if (nfindings) *nfindings = keep ? m.nf : 0;
+	int c = r ? code(&m) : 0;
+	release(&m, keep);
+	return c;
 }
 
-int bm_check(const char *src, size_t len, const BmAlloc *al, unsigned opts, BmFinding **findings, size_t *nfindings, BmCheckStats *stats)
+/* today as YYYYMMDD (UTC: a day early or late at a boundary does not matter) */
+long bm_today(void)
+{
+	long long days = (long long)time(NULL) / 86400 + 719468;   /* civil_from_days (H. Hinnant) */
+	long long era = days / 146097, doe = days - era * 146097;
+	long long yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+	long long doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
+	long long d = doy - (153 * mp + 2) / 5 + 1, mo = mp < 10 ? mp + 3 : mp - 9, y = yoe + era * 400 + (mo <= 2);
+	return (long)(y * 10000 + mo * 100 + d);
+}
+
+int bm_check(const char *src, size_t len, const BmOptions *opt, BmFinding **findings, size_t *nfindings, BmCheckStats *stats)
 {
 	Bm m;
 	BmCheckStats local;
-	init(&m, src, len, al, opts);
+	init(&m, src, len, opt);
 	if (!stats) stats = &local;
 	memset(stats, 0, sizeof *stats);
 	int r = run(&m);
 	if (!r) r = bm_check_run(&m, stats);
-	*findings = m.f, *nfindings = m.nf;
-	release(&m, 1);
-	return r;
+	int keep = findings && nfindings && !r;
+	if (findings) *findings = keep ? m.f : NULL;
+	if (nfindings) *nfindings = keep ? m.nf : 0;
+	int c = r ? code(&m) : 0;
+	release(&m, keep);
+	return c;
 }
 
 /* ---- formatting ---- */
@@ -168,6 +254,9 @@ static const char *verify(Bm *m, Bm *v, const char *out, size_t outlen, size_t *
 		}
 	}
 	if (m->nn != v->nn) return "not formatted: the syntax tree would change";
+	/* the input's tokens and tree are not needed until something fails */
+	m->al.realloc(m->al.ctx, m->t, 0), m->al.realloc(m->al.ctx, m->n, 0);
+	m->t = NULL, m->n = NULL;
 	/* formatting the result again gives the result */
 	char *again = NULL;
 	size_t again_n = 0;
@@ -178,6 +267,7 @@ static const char *verify(Bm *m, Bm *v, const char *out, size_t outlen, size_t *
 	if (!same && r == 0) {
 		size_t b = 0;
 		while (b < again_n && b < outlen && again[b] == out[b]) b++;
+		if (rebuild(m)) { v->al.realloc(v->al.ctx, again, 0); *oom = 1; return "out of memory"; }
 		*at = input_at(m, v, b);
 	}
 	v->al.realloc(v->al.ctx, again, 0);
@@ -188,12 +278,17 @@ static const char *verify(Bm *m, Bm *v, const char *out, size_t outlen, size_t *
 	for (size_t i = 0; i < v->nf; i++) {
 		int rule = v->f[i].rule;
 		if (rule < BM_WHITESPACE || rule > BM_BREAK) continue;
+		if (rebuild(m)) { *oom = 1; return "out of memory"; }
 		*at = input_at(m, v, v->f[i].at);
 		return v->f[i].msg;
 	}
 	if (test && test->fail) {
 		size_t t = test->fail(test->ctx, v);
-		if (t != SIZE_MAX) { *at = t < m->nt ? m->t[t].s : SIZE_MAX; return "not formatted: a test failure"; }
+		if (t != SIZE_MAX) {
+			if (rebuild(m)) { *oom = 1; return "out of memory"; }
+			*at = t < m->nt ? m->t[t].s : SIZE_MAX;
+			return "not formatted: a test failure";
+		}
 	}
 	return NULL;
 }
@@ -259,11 +354,12 @@ static int keep_range(const Bm *m, const uint8_t *keep, size_t t, Kept *k)
    is formatted again. A failure that is nowhere in particular, too many, or a
    result that does not format to itself without the kept ranges (as a second
    call starts) keep the whole text. outer: check that last. */
-static int format_run(const char *src, size_t len, const BmAlloc *al, unsigned opts, char **out, size_t *outlen,
+static int format_run(const char *src, size_t len, const BmOptions *opt, char **out, size_t *outlen,
                       BmFinding **findings, size_t *nfindings, BmTest *test, int outer)
 {
 	Bm m;
-	init(&m, src, len, al, opts);
+	init(&m, src, len, opt);
+	unsigned opts = m.opts;
 	*out = NULL, *outlen = 0, *findings = NULL, *nfindings = 0;
 	int r = run(&m), oom = 0, tries = 0;
 	const char *fail = NULL;
@@ -275,13 +371,17 @@ static int format_run(const char *src, size_t len, const BmAlloc *al, unsigned o
 	size_t nkept = 0;
 	if (!r) for (size_t i = 0; i < m.nf; i++) if (m.f[i].rule == BM_ENCODING) fail = "not formatted: the text is not UTF-8";
 	while (!r && !fail) {
+		if (m.cancel && m.cancel(m.cancel_ctx)) { m.canceled = 1; r = -1; break; }
 		int pr = bm_print(&m, &o, &on, &fail);
 		if (pr < 0) { r = -1; break; }
 		if (pr > 0) break;
+		/* deep nesting indents every line: past 16 times the input (and a floor for small texts) the text is kept as written */
+		if (on > (size_t)m.maxexp * len + 65536) { fail = "not formatted: the output would be more times the input than BmOptions.max_expansion allows"; break; }
 		Bm v;
-		init(&v, o, on, &m.al, opts);
+		init(&v, o, on, opt);
 		if (opts & BM_OPT_UNVERIFIED) { int vr = run(&v); if (!vr) bm_check_run(&v, &(BmCheckStats){ 0 }); oom = v.oom; }
 		else fail = verify(&m, &v, o, on, &at, &oom, test);
+		if (fail && !oom && rebuild(&m)) oom = 1;   /* a failure goes on with the input: its tokens and tree are back */
 		if (oom) { release(&v, 0); r = -1; break; }
 		if (!fail && nkept && outer) {
 			/* a second call starts without the kept ranges: it must give the
@@ -289,14 +389,14 @@ static int format_run(const char *src, size_t len, const BmAlloc *al, unsigned o
 			char *o2;
 			size_t on2, nf2;
 			BmFinding *f2;
-			if (format_run(o, on, &m.al, opts, &o2, &on2, &f2, &nf2, test, 0) < 0) { release(&v, 0); r = -1; break; }
+			if (format_run(o, on, opt, &o2, &on2, &f2, &nf2, test, 0) < 0) { release(&v, 0); r = -1; break; }
 			int same = on2 == on && !memcmp(o2, o, on);
 			bm_free_text(&m.al, o2);
 			bm_free_findings(&m.al, f2);
 			if (!same) { release(&v, 0); fail = "not formatted: the statements kept as written do not settle"; at = SIZE_MAX; break; }
 			/* the findings bm_check reports on the result, the kept ranges' too */
 			release(&v, 0);
-			init(&v, o, on, &m.al, opts);
+			init(&v, o, on, opt);
 			if (run(&v) || bm_check_run(&v, &(BmCheckStats){ 0 })) { release(&v, 0); r = -1; break; }
 		}
 		if (!fail) {
@@ -342,29 +442,51 @@ static int format_run(const char *src, size_t len, const BmAlloc *al, unsigned o
 	m.al.realloc(m.al.ctx, o, 0);
 	m.al.realloc(m.al.ctx, keep, 0);
 	m.keep = NULL;
-	if (r) { release(&m, 0); return -1; }
+	if (r) { int c = code(&m); release(&m, 0); return c; }
 	/* kept as written: the input's findings, and why */
 	if (test && outer) test->whole = 1, test->nkept = 0;
 	bm_finding_fix(&m, at == SIZE_MAX ? 0 : at, BM_FORMAT, fail, "lay it out by hand: the formatter could not change it safely", -1, -1);
 	BmCheckStats st;
 	r = bm_check_run(&m, &st);
-	char *copy = m.al.realloc(m.al.ctx, NULL, len ? len : 1);
-	if (!copy || r) { m.al.realloc(m.al.ctx, copy, 0); release(&m, 0); return -1; }
+	char *copy = m.al.realloc(m.al.ctx, NULL, len + 1);
+	if (!copy || r) { int c = code(&m); m.al.realloc(m.al.ctx, copy, 0); release(&m, 0); return c; }
 	if (len) memcpy(copy, src, len);
+	copy[len] = 0;   /* NUL-terminated, like every result */
 	*out = copy, *outlen = len, *findings = m.f, *nfindings = m.nf;
 	release(&m, 1);
 	return 0;
 }
 
-int bm_format(const char *src, size_t len, const BmAlloc *al, unsigned opts, char **out, size_t *outlen,
+/* the findings are optional: a caller that passes none gets none to free */
+static int format_findings(const char *src, size_t len, const BmOptions *opt, char **out, size_t *outlen,
+                           BmFinding **findings, size_t *nfindings, BmTest *test)
+{
+	BmFinding *lf = NULL;
+	size_t ln = 0;
+	char *lo = NULL;
+	size_t lon = 0;
+	if (!out) out = &lo;
+	if (!outlen) outlen = &lon;
+	int r = format_run(src, len, opt, out, outlen, &lf, &ln, test, 1);
+	if (findings && nfindings) *findings = lf, *nfindings = ln;
+	else {
+		bm_free_findings(opt ? &opt->alloc : NULL, lf);
+		if (findings) *findings = NULL;
+		if (nfindings) *nfindings = 0;
+	}
+	return r;
+}
+int bm_format(const char *src, size_t len, const BmOptions *opt, char **out, size_t *outlen,
               BmFinding **findings, size_t *nfindings)
 {
-	return format_run(src, len, al, opts, out, outlen, findings, nfindings, NULL, 1);
+	return format_findings(src, len, opt, out, outlen, findings, nfindings, NULL);
 }
 int bm_format_test(const char *src, size_t len, const BmAlloc *al, unsigned opts, char **out, size_t *outlen,
                    BmFinding **findings, size_t *nfindings, BmTest *test)
 {
-	return format_run(src, len, al, opts, out, outlen, findings, nfindings, test, 1);
+	BmOptions o = bm_options_from_bits(opts);
+	if (al) o.alloc = *al;
+	return format_findings(src, len, &o, out, outlen, findings, nfindings, test);
 }
 
 void bm_free_text(const BmAlloc *al, char *text)
@@ -374,7 +496,7 @@ void bm_free_text(const BmAlloc *al, char *text)
 }
 
 static const char *const rule_names[BM_RULE_COUNT] = {
-	[BM_PARSE] = "parse", [BM_UNCLOSED] = "unclosed", [BM_ENCODING] = "encoding", [BM_FORMAT] = "format",
+	[BM_PARSE] = "parse", [BM_UNCLOSED] = "unclosed", [BM_ENCODING] = "encoding", [BM_FORMAT] = "format", [BM_DEPTH] = "depth",
 	[BM_WHITESPACE] = "whitespace", [BM_SPACE] = "space", [BM_CASE] = "case", [BM_BLANK] = "blank",
 	[BM_INDENT] = "indent", [BM_BREAK] = "break",
 	[BM_LONG] = "long", [BM_CAPS] = "caps", [BM_OR] = "or", [BM_DECLARE] = "declare",
@@ -385,14 +507,15 @@ int bm_rule_is_lint(int r) { return r >= BM_LONG && r < BM_RULE_COUNT; }
 
 void bm_free_findings(const BmAlloc *al, BmFinding *f)
 {
+	if (!f) return;
 	if (al && al->realloc) al->realloc(al->ctx, f, 0);
 	else free(f);
 }
 
-int bm_dump_tree(const char *src, size_t len, const BmAlloc *al, unsigned opts, void (*out)(void *, const char *, size_t), void *ctx)
+int bm_dump_tree(const char *src, size_t len, const BmOptions *opt, void (*out)(void *, const char *, size_t), void *ctx)
 {
 	Bm m;
-	init(&m, src, len, al, opts);
+	init(&m, src, len, opt);
 	int r = run(&m);
 	if (!r) {
 		/* depth from the subtree ends */
@@ -436,19 +559,21 @@ int bm_dump_tree(const char *src, size_t len, const BmAlloc *al, unsigned opts, 
 			out(ctx, line, (size_t)k);
 		}
 	}
+	int c = r ? code(&m) : 0;
 	release(&m, 0);
-	return r;
+	return c;
 }
 
 /* ---- for editors ---- */
 
-int bm_edit(const char *src, size_t len, const char *out, size_t outlen, const BmAlloc *al, unsigned opts,
+int bm_edit(const char *src, size_t len, const char *out, size_t outlen, const BmOptions *opt,
             size_t *a, size_t *z, size_t *oa, size_t *oz)
 {
 	Bm m, v;
-	init(&m, src, len, al, opts);
-	init(&v, out, outlen, al, opts);
-	int r = len > UINT32_MAX - 1 || outlen > UINT32_MAX - 1 || bm_lex(&m) < 0 || m.oom || bm_lex(&v) < 0 || v.oom ? -1 : 0;
+	init(&m, src, len, opt);
+	init(&v, out, outlen, opt);
+	int toobig = len > UINT32_MAX - 1 || outlen > UINT32_MAX - 1;
+	int r = m.bad || toobig || bm_lex(&m) < 0 || m.oom || bm_lex(&v) < 0 || v.oom ? -1 : 0;
 	size_t ia = 0, ib = len, ja = 0, jb = outlen;
 	if (*a > len) *a = len;   /* a range past the text is the end of it; a backwards one is empty */
 	if (*z > len) *z = len;
@@ -470,15 +595,16 @@ int bm_edit(const char *src, size_t len, const char *out, size_t outlen, const B
 	while (ia < ib && ja < jb && src[ia] == out[ja]) ia++, ja++;
 	while (ib > ia && jb > ja && src[ib - 1] == out[jb - 1]) ib--, jb--;
 	if (!r) *a = ia, *z = ib, *oa = ja, *oz = jb;
+	int c = r ? (m.bad ? BM_EINVAL : toobig ? BM_ETOOBIG : BM_ENOMEM) : 0;
 	release(&m, 0);
 	release(&v, 0);
-	return r;
+	return c;
 }
 
-int bm_statements(const char *src, size_t len, const BmAlloc *al, unsigned opts, size_t (**spans)[2], size_t *nspans)
+int bm_statements(const char *src, size_t len, const BmOptions *opt, size_t (**spans)[2], size_t *nspans)
 {
 	Bm m;
-	init(&m, src, len, al, opts);
+	init(&m, src, len, opt);
 	size_t (*s)[2] = NULL, n = 0, cap = 0;
 	int r = run(&m);
 	for (size_t i = 0; !r && i < m.nn; i++) {
@@ -490,8 +616,9 @@ int bm_statements(const char *src, size_t len, const BmAlloc *al, unsigned opts,
 	}
 	if (r) m.al.realloc(m.al.ctx, s, 0), s = NULL, n = 0;
 	*spans = s, *nspans = n;
+	int c = r ? code(&m) : 0;
 	release(&m, 0);
-	return r;
+	return c;
 }
 
 void bm_free_spans(const BmAlloc *al, size_t (*spans)[2])

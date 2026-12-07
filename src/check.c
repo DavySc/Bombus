@@ -29,7 +29,6 @@ typedef struct {
 	uint32_t *prev;           /* per node: the sibling before it, UINT32_MAX if none */
 	uint8_t *nmode;           /* per node */
 	int32_t *want;            /* per token: the column it must start at when it starts a line, -1: no rule */
-	const char **why;         /* per token: the rule's message */
 	uint8_t *nl, *brk;        /* per token: line breaks before it, starts a line */
 	Rel rel;                  /* the relations on the input's breaks */
 	int have_rel;
@@ -52,11 +51,10 @@ static int tables(C *c)
 	c->st->lines = c->f.lines;
 	size_t nt = m->nt;
 	c->want = m->al.realloc(m->al.ctx, NULL, (nt + 1) * sizeof *c->want);
-	c->why = m->al.realloc(m->al.ctx, NULL, (nt + 1) * sizeof *c->why);
 	c->nl = m->al.realloc(m->al.ctx, NULL, nt + 1);
 	c->brk = m->al.realloc(m->al.ctx, NULL, nt + 1);
-	if (!c->want || !c->why || !c->nl || !c->brk) { m->oom = 1; return -1; }
-	for (size_t i = 0; i <= nt; i++) c->want[i] = -1, c->why[i] = NULL;
+	if (!c->want || !c->nl || !c->brk) { m->oom = 1; return -1; }
+	for (size_t i = 0; i <= nt; i++) c->want[i] = -1;
 	for (size_t i = 0; i < nt; i++) {
 		size_t n = 0;
 		for (size_t b = i ? m->t[i - 1].e : 0; b < m->t[i].s; b++) n += m->src[b] == '\n';
@@ -72,6 +70,7 @@ static void whitespace(C *c)
 {
 	Bm *m = c->m;
 	const char *s = m->src;
+	int crlf = bm_eol(m, NULL);
 	/* gaps between tokens (and before the first, after the last) */
 	for (size_t i = 0; i <= m->nt; i++) {
 		size_t gs = i ? m->t[i - 1].e : 0, ge = i < m->nt ? m->t[i].s : m->len;
@@ -87,12 +86,17 @@ static void whitespace(C *c)
 		/* before a range the formatter kept: its line's indentation is as written */
 		size_t end = ge;
 		if (bm_kept_start(m, &c->f, i)) for (size_t j = ge; j-- > gs; ) if (s[j] == '\n') { end = j + 1; break; }
+		size_t lastnl = SIZE_MAX;   /* the last line break of the gap: what follows it is a line's indentation */
+		for (size_t j = end; j-- > gs; ) if (s[j] == '\n') { lastnl = j; break; }
 		for (size_t j = gs; j < end; j++) {
+			if (s[j] == '\r' && (j + 1 >= m->len || s[j + 1] != '\n')) bm_finding_fix(m, j, BM_WHITESPACE, "a CR that is no line end", "use LF or CRLF line ends", -1, -1);
+			else if (s[j] == '\f' || s[j] == '\v') bm_finding_fix(m, j, BM_WHITESPACE, "a form feed or vertical tab", "remove it", -1, -1);
 			if (s[j] == '\n') {
+				if ((j > gs && s[j - 1] == '\r') != (crlf != 0)) bm_finding_fix(m, j, BM_WHITESPACE, crlf ? "an LF line end in a file of CRLF line ends" : "a CRLF line end in a file of LF line ends", "use the line end of the file's first line break throughout", -1, -1);
 				size_t k = j;
 				if (k > gs && s[k - 1] == '\r') k--;
 				if (k > gs && (s[k - 1] == ' ' || s[k - 1] == '\t')) bm_finding_fix(m, k - 1, BM_WHITESPACE, "whitespace at the end of the line", "remove it", -1, -1);
-			} else if (s[j] == '\t' && !generic) bm_finding_fix(m, j, BM_WHITESPACE, "a tab", "indent and separate with spaces", -1, -1);
+			} else if (s[j] == '\t' && (!generic || j > lastnl)) bm_finding_fix(m, j, BM_WHITESPACE, "a tab", "indent and separate with spaces", -1, -1);   /* a generic statement keeps its gaps, not the indentation of its lines */
 		}
 		if (i == m->nt) {   /* the end of the text without a line break after it */
 			size_t k = ge;
@@ -121,14 +125,19 @@ static void gaps(C *c)
 	for (size_t b = 1; b < m->nt; b++) {
 		size_t a = b - 1;
 		if (c->tf[b] & TF_FIRST) continue;
-		if (c->mode[a] != MODE_CHECK || c->mode[b] != MODE_CHECK) continue;
+		/* as the printer writes a gap: not in a region kept as written, and after a checked token or a kept range (also before a generic statement: `if @x = 1 set ..`) */
+		if (bm_kept_gap(m, &c->f, b) || (c->mode[a] != MODE_CHECK && !c->f.kept[a])) continue;
 		size_t gs = m->t[a].e, ge = m->t[b].s;
 		int tabs = 0;
 		for (size_t j = gs; j < ge; j++) tabs |= m->src[j] == '\t';
 		if (tabs) continue;   /* reported as a tab */
 		int want = bm_want_gap(m, &c->f, c->brk, a, b);
 		size_t have = ge - gs;
-		if (want < 0 || (size_t)want == have) continue;
+		if (want < 0) {   /* either, as written, but at most one space (as the printer writes it) */
+			want = 0;
+			for (size_t j = gs; j < ge; j++) if (m->src[j] != '\r') want = 1;
+		}
+		if ((size_t)want == have) continue;
 		if (is_comment_kind(m->t[b].kind)) find_fix(c, b, BM_SPACE, "the gap before a comment behind code", "one space");
 		else if (m->t[a].kind == T_LP) find_fix(c, b, BM_SPACE, "a space after (", "remove it");
 		else if (m->t[b].kind == T_RP) find_fix(c, b, BM_SPACE, "a space before )", "remove it");
@@ -167,17 +176,6 @@ int bm_sql_server_oldest(long day)
 	size_t n = sizeof mainstream / sizeof *mainstream;
 	for (size_t i = 0; i < n; i++) if (day <= mainstream[i].end) return mainstream[i].version;
 	return mainstream[n - 1].version;
-}
-
-/* today as YYYYMMDD (UTC: a day early or late at a boundary does not matter) */
-static long today(void)
-{
-	long long days = (long long)time(NULL) / 86400 + 719468;   /* civil_from_days (H. Hinnant) */
-	long long era = days / 146097, doe = days - era * 146097;
-	long long yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-	long long doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
-	long long d = doy - (153 * mp + 2) / 5 + 1, m = mp < 10 ? mp + 3 : mp - 9, y = yoe + era * 400 + (m <= 2);
-	return (long)(y * 10000 + m * 100 + d);
 }
 
 typedef struct { const char *name; int version; const char *msg, *fix; } Feature;
@@ -288,7 +286,7 @@ static int *argument_counts(Bm *m)
 static void versions(C *c)
 {
 	Bm *m = c->m;
-	int oldest = bm_sql_server_oldest(today());
+	int oldest = bm_sql_server_oldest(m->today ? m->today : bm_today());
 	int *ac = NULL;   /* argument counts of the calls, built when the first substring( needs them */
 	/* every token, also in text kept as written: this is about the tokens, not the layout */
 	for (size_t i = 0; i < m->nt; i++) {
@@ -324,14 +322,20 @@ static void versions(C *c)
 static void lint(C *c)
 {
 	Bm *m = c->m;
-	/* lines over 150 code points */
+	/* lines wider than 150 columns (the width model of bm_col_after: a tab is up to tab_width, a wide character 2) */
 	{
-		size_t ls = 0, cp = 0;
-		for (size_t b = 0; b <= m->len; b++) {
+		size_t bom = m->len >= 3 && !memcmp(m->src, "\xEF\xBB\xBF", 3) ? 3 : 0, ls = bom;   /* a byte order mark is no column */
+		uint32_t cp = 0;
+		for (size_t b = bom; b <= m->len; ) {
 			if (b == m->len || m->src[b] == '\n') {
 				if (cp > 150) bm_finding_fix(m, ls, BM_LONG, "a line over 150 characters", "break it before a clause, after a comma, or before and/or or an operator", 150, (int)cp);
 				ls = b + 1, cp = 0;
-			} else if (m->src[b] != '\r' && ((unsigned char)m->src[b] & 0xC0) != 0x80) cp++;
+				b++;
+			} else {
+				size_t l;
+				cp = bm_col_step(m->src + b, m->len - b, &l, cp, m->tab);
+				b += l;
+			}
 		}
 	}
 	/* comments behind code */
@@ -391,7 +395,7 @@ static void relations(C *c)
 	for (size_t i = 0; i < nt; i++) col[i] = (int32_t)c->col[i];
 	if (!bm_relations(m, &c->f, c->brk, &c->rel)) {
 		c->have_rel = 1;
-		for (size_t i = 0; i < nt; i++) if (c->rel.kind[i] != REL_NONE) c->want[i] = bm_rel_col(m, &c->rel, c->brk, col, i), c->why[i] = c->rel.why[i];
+		for (size_t i = 0; i < nt; i++) if (c->rel.kind[i] != REL_NONE) c->want[i] = bm_rel_col(m, &c->rel, c->brk, col, i);
 	}
 	m->al.realloc(m->al.ctx, col, 0);
 }
@@ -417,9 +421,9 @@ static void indentation(C *c)
 			size_t nx = t + 1;
 			if (nx < run_end) nx = run_end;
 			else { while (nx < m->nt && is_comment_kind(m->t[nx].kind)) nx++; run_end = nx; }
-			/* a template-parameter line stays where it was written (it is not placed), so does a comment before it */
-			if (nx >= m->nt || !placed(c, nx) || c->mode[t] != MODE_CHECK || !(c->tf[nx] & TF_FIRST) || m->t[nx].kind == T_PARAM) { c->st->unchecked_lines++; continue; }
-			int32_t w = c->want[nx] >= 0 ? c->want[nx] : (int32_t)c->col[nx];
+			/* a template-parameter line stays where it was written: the comment before it goes there */
+			if (nx >= m->nt || !placed(c, nx) || c->mode[t] != MODE_CHECK || !(c->tf[nx] & TF_FIRST)) { c->st->unchecked_lines++; continue; }
+			int32_t w = m->t[nx].kind != T_PARAM && c->want[nx] >= 0 ? c->want[nx] : (int32_t)c->col[nx];   /* a parameter line keeps its column */
 			int closer = (c->tf[nx] & TF_CLOSER) || m->t[nx].kind == T_RP || tkw(c, nx) == K_else || tkw(c, nx) == K_end;
 			c->st->checked_lines++;
 			if (col != w) bm_finding_fix(m, m->t[t].s, BM_INDENT, closer ? "a comment line before an end, else or ) goes at that line's column" : "a comment line goes at the column of the code line after it", NULL, w, col);
@@ -427,7 +431,7 @@ static void indentation(C *c)
 		}
 		if (c->want[t] < 0) { c->st->unchecked_lines++; continue; }
 		c->st->checked_lines++;
-		if (col != c->want[t]) bm_finding_fix(m, m->t[t].s, BM_INDENT, c->why[t], NULL, c->want[t], col);
+		if (col != c->want[t]) bm_finding_fix(m, m->t[t].s, BM_INDENT, bm_rel_why(&c->rel, t), NULL, c->want[t], col);
 	}
 }
 
@@ -490,7 +494,6 @@ int bm_check_run(Bm *m, BmCheckStats *st)
 	}
 	bm_facts_free(m, &c.f);
 	m->al.realloc(m->al.ctx, c.want, 0);
-	m->al.realloc(m->al.ctx, (void *)c.why, 0);
 	m->al.realloc(m->al.ctx, c.nl, 0);
 	m->al.realloc(m->al.ctx, c.brk, 0);
 	if (c.have_rel) bm_relations_free(m, &c.rel);

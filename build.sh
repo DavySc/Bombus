@@ -6,7 +6,7 @@
 set -e
 cd "$(dirname "$0")"
 CC=${CC:-zig cc}
-FLAGS="-std=c17 -Wall -Wextra -Werror -O2 -g -Iinclude -Isrc"
+FLAGS="-std=c17 -Wall -Wextra -Werror -O2 -g -fvisibility=hidden -Iinclude -Isrc"
 [ "${SAN:-0}" = 1 ] && FLAGS="$FLAGS -fsanitize=address,undefined -fno-omit-frame-pointer"
 mkdir -p build
 SRC="src/bm.c src/lex.c src/words.c src/parse.c src/builtins.c src/facts.c src/rel.c src/brk.c src/tok.c src/check.c src/print.c"
@@ -46,20 +46,26 @@ esac
 # a short fuzz run on the golden files: no crash, the result formats to itself
 fuzz=$(ls spec/golden/*/*.sql | build/fuzz.exe -t -n 3000 -s 1 -o build 2>&1 | grep '^iterations')
 case "$fuzz" in
-	*"problems 0;"*) echo "golden fuzz: $fuzz" ;;
+	*"problems 0 ("*) echo "golden fuzz: $fuzz" ;;
 	*) echo "golden fuzz: $fuzz"; exit 1 ;;
 esac
 else
 	echo "golden checks: SKIPPED (no spec/golden): the golden, perturbation, fallback and fuzz gates did not run"
 	[ "${REQUIRE_GOLDEN:-0}" = 1 ] && { echo "REQUIRE_GOLDEN=1: the corpus is missing"; exit 1; }
 fi
-# the speed gate: no synthetic shape may grow worse than linear (shapes known to are listed, not failed)
+# the speed gate: no synthetic shape may grow worse than linear, in time, memory or output (no list of exceptions)
 scale=$(build/bench.exe --scale | tail -1)
 case "$scale" in
-	*", 0 failing") echo "scale: $scale" ;;
+	*", 0 failing"*) echo "scale: $scale" ;;
 	*) build/bench.exe --scale; exit 1 ;;
 esac
 # the VS Code extension against a stub of the vscode API, running build/bombus.exe
+# the parser recurses at most MAXDEPTH deep: a 512 KB stack is enough (not under sanitizers: their frames are bigger)
+if [ "${SAN:-0}" != 1 ]; then
+	case $(uname -s) in MINGW*|MSYS*|CYGWIN*) PT= ;; *) PT=-pthread ;; esac
+	$CC $FLAGS $PT -o build/stack.exe tests/stack.c $SRC
+	stack=$(build/stack.exe) || { echo "$stack"; echo "stack test: FAILED"; exit 1; }; echo "$stack"
+fi
 ver=$(grep '^#define BM_VERSION' tools/bombus.c | cut -d'"' -f2); pkg=$(grep '"version"' editors/vscode/package.json | head -1 | cut -d'"' -f4); [ -n "$ver" ] && [ "$ver" = "$pkg" ] || { echo "version: tools/bombus.c says '$ver', editors/vscode/package.json says '$pkg'"; exit 1; }
 cli=$(sh tests/cli_write.sh "$PWD/build/bombus.exe") || { echo "$cli"; echo "cli -w test: FAILED"; exit 1; }; echo "$cli"
 if command -v node >/dev/null 2>&1; then ext=$(node editors/vscode/test.js "$PWD/build/bombus.exe") || { echo "$ext"; echo "extension test: FAILED"; exit 1; }; echo "$ext" | tail -1; else echo "extension test: skipped (no node)"; fi

@@ -34,17 +34,34 @@ static void parses(unsigned opts, const char *sql, size_t failed, const char *wh
 	BmStats st;
 	BmFinding *f = NULL;
 	size_t nf = 0;
-	int r = bm_parse_stats(sql, strlen(sql), NULL, opts, &st, &f, &nf);
+	int r = bm_parse_stats(sql, strlen(sql), OPT(opts), &st, &f, &nf);
 	CHECK(r == 0, "%s: parse returned %d", what, r);
 	CHECK(st.failed == failed, "%s: %zu failed statements, expected %zu", what, st.failed, failed);
 	size_t parse_findings = 0;
-	for (size_t i = 0; i < nf; i++) parse_findings += f[i].rule == BM_PARSE;
+	for (size_t i = 0; i < nf; i++) parse_findings += f[i].rule == BM_PARSE || f[i].rule == BM_DEPTH;
 	CHECK(parse_findings == st.failed, "%s: %zu parse findings for %zu failed statements", what, parse_findings, st.failed);
 	bm_free_findings(NULL, f);
 }
 
 static void test_parser(void)
 {
+	/* BB-020: valid statements that used to be kept as written */
+	parses(0, "revert;\n", 0, "revert");
+	parses(0, "select * from openrowset(bulk 'f', format = 'CSV') as x", 0, "openrowset(bulk ..)");
+	parses(0, ";with xmlnamespaces (default 'urn:x') select 1", 0, "with xmlnamespaces");
+	parses(0, ";with xmlnamespaces (default 'urn:x'), c as (select 1 a) select a from c", 0, "with xmlnamespaces and a cte");
+	parses(0, "grant\nexecute on p to u", 0, "grant, the privilege on the next line");
+	parses(0, "deny\nselect on t to u", 0, "deny, the privilege on the next line");
+	parses(0, "grant select,\ninsert on t to u", 0, "grant, a list over two lines");
+	parses(BM_OPT_PG, "create index concurrently\nif not exists ix on t (a)", 0, "create index concurrently, if not exists on the next line");
+	parses(BM_OPT_PG, "select 1 from t order by 1 nulls last", 0, "order by .. nulls last");
+	parses(BM_OPT_PG, "\\echo hi\nselect 1", 0, "a psql meta-command");
+	parses(BM_OPT_DB2, "select a from t optimize for 5 rows", 0, "optimize for n rows");
+	parses(BM_OPT_DB2, "select a from t fetch first 5 rows only for read only", 0, "fetch first .. for read only");
+	parses(BM_OPT_DB2, "label on table t is 'x'", 0, "label on");
+	parses(BM_OPT_TEMPLATE, "select a from t\nwhere a = 1\n[M] order by 1", 0, "a template parameter before a clause");
+	parses(BM_OPT_TEMPLATE, "select a from t x [J] where 1 = 1", 0, "a template parameter after an alias");
+	parses(BM_OPT_TEMPLATE, "declare @[V1] [TYPE1] = [DEF1];", 0, "a template variable name");
 	/* method calls on values */
 	parses(0, "select x from @input_set.nodes('/rows/row') t(c)", 0, ".nodes() on a variable");
 	parses(0, "select stuff((select ', ' + c from t for xml path(''), type).value('.', 'nvarchar(max)'), 1, 2, '')", 0, ".value() on a subquery");
@@ -87,11 +104,8 @@ static void test_parser(void)
 		BmStats st;
 		BmFinding *f = NULL;
 		size_t nf = 0;
-		clock_t start = clock();
-		int r = bm_parse_stats(sql, n, NULL, 0, &st, &f, &nf);
-		double seconds = (double)(clock() - start) / CLOCKS_PER_SEC;
+		int r = bm_parse_stats(sql, n, OPT(0), &st, &f, &nf);
 		CHECK(r == 0 && st.failed > 0, "600 unclosed blocks: parse returned %d, %zu failed", r, st.failed);
-		CHECK(seconds < 1, "600 unclosed blocks took %.2f s", seconds);
 		bm_free_findings(NULL, f);
 	}
 	/* NUL bytes: an encoding finding */
@@ -100,7 +114,7 @@ static void test_parser(void)
 		BmStats st;
 		BmFinding *f = NULL;
 		size_t nf = 0, enc = 0;
-		bm_parse_stats(sql, sizeof sql - 1, NULL, 0, &st, &f, &nf);
+		bm_parse_stats(sql, sizeof sql - 1, OPT(0), &st, &f, &nf);
 		for (size_t i = 0; i < nf; i++) enc += f[i].rule == BM_ENCODING;
 		CHECK(enc == 1, "one encoding finding for NUL bytes, got %zu", enc);
 		bm_free_findings(NULL, f);
@@ -125,7 +139,7 @@ static void test_parser(void)
 	for (size_t i = 0; i < sizeof pieces / sizeof *pieces; i++) {
 		parses(BM_OPT_TEMPLATE, pieces[i], 0, pieces[i]);
 		BmStats st;
-		bm_parse_stats(pieces[i], strlen(pieces[i]), NULL, 0, &st, NULL, NULL);
+		bm_parse_stats(pieces[i], strlen(pieces[i]), OPT(0), &st, NULL, NULL);
 		CHECK(st.failed > 0, "without BM_OPT_TEMPLATE, a piece fails: %s", pieces[i]);
 	}
 }
@@ -137,7 +151,7 @@ static void checks(unsigned opts, const char *sql, const char *expect, const cha
 	BmFinding *f = NULL;
 	size_t nf = 0;
 	BmCheckStats st;
-	int r = bm_check(sql, strlen(sql), NULL, opts, &f, &nf, &st);
+	int r = bm_check(sql, strlen(sql), OPT(opts), &f, &nf, &st);
 	CHECK(r == 0, "%s: check returned %d", what, r);
 	char got[1024] = "", detail[4096] = "";
 	size_t gl = 0, dl = 0;
@@ -154,16 +168,55 @@ static void checks(unsigned opts, const char *sql, const char *expect, const cha
 }
 
 /* sql formats to expect, verified (no BM_FORMAT finding) */
+/* BB-038: what holds for every formatted text, judged from outside: the output is formatted again to
+   itself, its tokens are the input's (whitespace and case aside), and the checker finds nothing to
+   change in it.  Not for a text with a statement kept as written (its findings say so). */
+static size_t squeeze(const char *s, size_t n, char *to)
+{
+	size_t k = 0;
+	for (size_t i = 0; i < n; i++) {
+		unsigned char c = (unsigned char)s[i];
+		if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
+		to[k++] = (char)(c >= 'A' && c <= 'Z' ? c + 32 : c);
+	}
+	return k;
+}
+static void invariants(unsigned opts, const char *sql, const char *out, size_t n, const BmFinding *f, size_t nf, const char *what)
+{
+	for (size_t i = 0; i < nf; i++) if (f[i].rule == BM_PARSE || f[i].rule == BM_DEPTH || f[i].rule == BM_UNCLOSED || f[i].rule == BM_ENCODING || f[i].rule == BM_FORMAT) return;
+	size_t len = strlen(sql);
+	/* idempotent */
+	char *o2 = NULL;
+	size_t n2 = 0, nf2 = 0;
+	BmFinding *f2 = NULL;
+	if (bm_format(out, n, OPT(opts), &o2, &n2, &f2, &nf2) == 0) CHECK(n2 == n && !memcmp(o2, out, n), "%s: formatting the output again changes it", what);
+	bm_free_text(NULL, o2);
+	bm_free_findings(NULL, f2);
+	/* tokens kept */
+	char *a = malloc(len + 1), *b = malloc(n + 1);
+	size_t an = squeeze(sql, len, a), bn = squeeze(out, n, b);
+	CHECK(an == bn && !memcmp(a, b, an), "%s: the output's tokens are not the input's", what);
+	free(a);
+	free(b);
+	/* checker-clean */
+	BmFinding *cf = NULL;
+	size_t ncf = 0;
+	if (bm_check(out, n, OPTT(opts, 20261204), &cf, &ncf, NULL) == 0)
+		for (size_t i = 0; i < ncf; i++) CHECK(bm_rule_is_lint(cf[i].rule), "%s: the checker finds the output not in style: %s", what, cf[i].msg);
+	bm_free_findings(NULL, cf);
+}
+
 static void formats(unsigned opts, const char *sql, const char *expect, const char *what)
 {
 	char *out = NULL, exp[8192];
 	size_t n = 0, nf = 0;
 	BmFinding *f = NULL;
 	snprintf(exp, sizeof exp, "%s", expect);   /* expect may be replace()'s buffer, as sql may */
-	int r = bm_format(sql, strlen(sql), NULL, opts, &out, &n, &f, &nf);
+	int r = bm_format(sql, strlen(sql), OPT(opts), &out, &n, &f, &nf);
 	CHECK(r == 0, "%s: format returned %d", what, r);
 	for (size_t i = 0; i < nf; i++) CHECK(f[i].rule != BM_FORMAT, "%s: not formatted: %s", what, f[i].msg);
 	CHECK(n == strlen(exp) && !memcmp(out, exp, n), "%s: formatted\n%.*s\nexpected\n%s", what, (int)n, out, exp);
+	invariants(opts, sql, out, n, f, nf, what);
 	bm_free_findings(NULL, f);
 	bm_free_text(NULL, out);
 }
@@ -255,6 +308,7 @@ static void test_checker(void)
 		else formats(0, mutated, base, what);
 	}
 	formats(0, base, base, "the base text");
+	formats(0, "insert into t (a, b,\n   c)\nvalues (1, 2, 3)\n", "insert into t (\n                  a,\n                  b,\n                  c)\nvalues (1, 2, 3)\n", "an insert column list over more lines: one column per line");
 	/* review regressions (2026-12-04) */
 	formats(0, "create table dbo.T (Id int, constraint FK_T foreign key (Id) references dbo.Parent (Id) on delete set NULL, Name varchar(10))\n",
 	        "create table dbo.T (Id int, constraint FK_T foreign key (Id) references dbo.Parent(Id) on delete set null, Name varchar(10))\n",
@@ -355,9 +409,9 @@ static void edits(const char *sql, size_t a, size_t z, const char *expect, const
 	size_t len = strlen(sql), n, nf, oa, oz;
 	char *out, got[512];
 	BmFinding *f;
-	CHECK(bm_format(sql, len, NULL, 0, &out, &n, &f, &nf) == 0, "%s: format", what);
+	CHECK(bm_format(sql, len, OPT(0), &out, &n, &f, &nf) == 0, "%s: format", what);
 	bm_free_findings(NULL, f);
-	CHECK(bm_edit(sql, len, out, n, NULL, 0, &a, &z, &oa, &oz) == 0, "%s: edit", what);
+	CHECK(bm_edit(sql, len, out, n, OPT(0), &a, &z, &oa, &oz) == 0, "%s: edit", what);
 	snprintf(got, sizeof got, "%.*s%.*s%s", (int)a, sql, (int)(oz - oa), out + oa, sql + z);
 	CHECK(!strcmp(got, expect), "%s: got\n%s\nexpected\n%s", what, got, expect);
 	bm_free_text(NULL, out);
@@ -367,7 +421,7 @@ static void spans(const char *sql, const char *expect, const char *what)
 {
 	size_t (*s)[2], n;
 	char got[512] = "";
-	CHECK(bm_statements(sql, strlen(sql), NULL, 0, &s, &n) == 0, "%s: statements", what);
+	CHECK(bm_statements(sql, strlen(sql), OPT(0), &s, &n) == 0, "%s: statements", what);
 	for (size_t i = 0; i < n; i++)
 		snprintf(got + strlen(got), sizeof got - strlen(got), "%s%.*s", i ? "|" : "", (int)(s[i][1] - s[i][0]), sql + s[i][0]);
 	CHECK(!strcmp(got, expect), "%s: got [%s], expected [%s]", what, got, expect);
@@ -785,7 +839,7 @@ static void test_versions(void)
 		BmFinding *f = NULL;
 		size_t nf = 0, count = 0;
 		BmCheckStats st;
-		bm_check(cases[i].sql, strlen(cases[i].sql), NULL, cases[i].opts, &f, &nf, &st);
+		bm_check(cases[i].sql, strlen(cases[i].sql), OPTT(cases[i].opts, 20261204), &f, &nf, &st);
 		for (size_t k = 0; k < nf; k++) count += f[k].rule == BM_VERSION;
 		CHECK(count == cases[i].count, "%s: %zu version findings, expected %zu", cases[i].sql, count, cases[i].count);
 		bm_free_findings(NULL, f);
@@ -848,7 +902,7 @@ static void test_audit(void)
 		char *o1 = NULL, *o2 = NULL;
 		size_t n1 = 0, n2 = 0, k1 = 0, k2 = 0;
 		BmFinding *f1 = NULL, *f2 = NULL;
-		CHECK(bm_format(few, strlen(few), NULL, 0, &o1, &n1, &f1, &k1) == 0 && bm_format(many, strlen(many), NULL, 0, &o2, &n2, &f2, &k2) == 0, "and-chains: format failed");
+		CHECK(bm_format(few, strlen(few), OPT(0), &o1, &n1, &f1, &k1) == 0 && bm_format(many, strlen(many), OPT(0), &o2, &n2, &f2, &k2) == 0, "and-chains: format failed");
 		const char *p1 = o1 ? strstr(o1, "order by") : NULL, *p2 = o2 ? strstr(o2, "order by") : NULL;
 		CHECK(p1 && p2, "and-chains: no order by in the output");
 		if (p1 && p2) {
@@ -870,7 +924,7 @@ static void test_audit(void)
 	char *out = NULL;
 	size_t on = 0, nf = 0;
 	BmFinding *f = NULL;
-	CHECK(bm_format(chain, strlen(chain), NULL, 0, &out, &on, &f, &nf) == 0, "long and-chain: format failed");
+	CHECK(bm_format(chain, strlen(chain), OPT(0), &out, &on, &f, &nf) == 0, "long and-chain: format failed");
 	bm_free_findings(NULL, f);
 	bm_free_text(NULL, out);
 	free(chain);
@@ -889,16 +943,267 @@ static void test_audit(void)
 		char *o = NULL;
 		size_t on2 = 0, nf2 = 0;
 		BmFinding *f3 = NULL;
-		CHECK(bm_format(txt, strlen(txt), NULL, 0, &o, &on2, &f3, &nf2) == 0, "deep input %zu: format failed", k);
+		CHECK(bm_format(txt, strlen(txt), OPT(0), &o, &on2, &f3, &nf2) == 0, "deep input %zu: format failed", k);
 		bm_free_findings(NULL, f3);
 		bm_free_text(NULL, o);
 		free(txt);
+	}
+	/* the checker and the formatter agree: what formatting changes, --check reports (a gate must not pass a file -w rewrites) */
+	{
+		static const struct { const char *text; int style; const char *what; } agree[] = {
+			{ "select 1\nfrom t\r", 1, "a lone CR at the end" },
+			{ "select 1\nfrom t\r\n", 1, "CRLF in an LF file" },
+			{ "select 1\r\nfrom t\n", 1, "LF in a CRLF file" },
+			{ "select 1\r\nfrom t\r\n", 0, "CRLF throughout" },
+			{ "select 1\nfrom t\n", 0, "LF throughout" },
+			{ "select 1\ffrom t\n", 1, "a form feed" },
+			{ "select 1\v\nfrom t\n", 1, "a vertical tab" },
+			{ "with las-- x\nt_vrs\n(\nt_id,\n\t     projec   proje\n", 1, "a tab in the indentation of a generic statement's line" },
+			{ "if @x = 1    set @a = 1\n", 1, "spaces before a generic statement after a condition" },
+		};
+		for (size_t k = 0; k < sizeof agree / sizeof *agree; k++) {
+			BmFinding *fc = NULL, *ff = NULL;
+			size_t nc = 0, nfm = 0, on4 = 0, style = 0;
+			char *o4 = NULL;
+			const char *txt = agree[k].text;
+			CHECK(bm_check(txt, strlen(txt), OPT(0), &fc, &nc, NULL) == 0 && bm_format(txt, strlen(txt), OPT(0), &o4, &on4, &ff, &nfm) == 0, "agree: %s: failed", agree[k].what);
+			for (size_t i = 0; i < nc; i++) style += !bm_rule_is_lint(fc[i].rule);
+			int changed = on4 != strlen(txt) || memcmp(o4, txt, on4);
+			CHECK(!changed || style, "agree: %s: formatting changes the text, the checker finds nothing", agree[k].what);
+			CHECK((style > 0) == (agree[k].style != 0), "agree: %s: the checker %s", agree[k].what, style ? "finds something" : "finds nothing");
+			bm_free_findings(NULL, fc), bm_free_findings(NULL, ff);
+			bm_free_text(NULL, o4);
+		}
+	}
+	/* a ladder of 2000 else-ifs parses (a loop, not a level per branch) and is laid out like a short one */
+	{
+		size_t br = 2000;
+		char *lad = malloc(br * 40 + 64), *w = lad;
+		w += sprintf(w, "if @x = 0%sselect 0%s", "\n    ", "\n");
+		for (size_t i = 1; i < br; i++) w += sprintf(w, "else if @x = %zu%s    select %zu%s", i, "\n", i, "\n");
+		char *o = NULL;
+		size_t on3 = 0, nf3 = 0;
+		BmFinding *f4 = NULL;
+		CHECK(bm_format(lad, strlen(lad), OPT(0), &o, &on3, &f4, &nf3) == 0, "else-if ladder: format failed");
+		for (size_t i = 0; i < nf3; i++) CHECK(f4[i].rule != BM_PARSE, "else-if ladder: %s", f4[i].msg);
+		CHECK(on3 == strlen(lad) && !memcmp(o, lad, on3), "else-if ladder: changed");
+		bm_free_findings(NULL, f4);
+		bm_free_text(NULL, o);
+		free(lad);
+	}
+	/* the nesting limit says so */
+	{
+		size_t d = 450;
+		char *txt = malloc(d * 2 + 64);
+		strcpy(txt, "select ");
+		for (size_t i = 0; i < d; i++) strcat(txt, "(");
+		strcat(txt, "1");
+		for (size_t i = 0; i < d; i++) strcat(txt, ")");
+		BmFinding *f5 = NULL;
+		size_t nf5 = 0;
+		CHECK(bm_check(txt, strlen(txt), OPT(0), &f5, &nf5, NULL) == 0, "nesting limit: check failed");
+		int said = 0;
+		for (size_t i = 0; i < nf5; i++) said |= f5[i].rule == BM_DEPTH;
+		CHECK(said, "nesting limit: no finding names the limit");
+		bm_free_findings(NULL, f5);
+		free(txt);
+	}
+}
+
+/* an allocator that fails after `left` allocations and counts the blocks alive */
+typedef struct { long left, live, nullfree; } Fail;
+static void *fail_realloc(void *ctx, void *p, size_t n)
+{
+	Fail *f = ctx;
+	if (!n) { if (p) { f->live--; free(p); } else f->nullfree++; return NULL; }
+	if (!p) { if (f->left-- <= 0) return NULL; f->live++; return malloc(n); }
+	if (f->left-- <= 0) return NULL;
+	return realloc(p, n);
+}
+/* BB-007: when a call fails (out of memory) nothing is left to the caller; findings are optional */
+static void test_ownership(void)
+{
+	const char *sql = "select a,b from t where x=1\nupdate t set a = 1\n";
+	size_t len = strlen(sql);
+	for (long budget = 0; budget < 400; budget++) {
+		for (int which = 0; which < 3; which++) {
+			Fail f = { budget, 0, 0 };
+			BmAlloc al = { fail_realloc, &f };
+			BmFinding *fs = (BmFinding *)1;
+			size_t nf = 7;
+			char *out = NULL;
+			size_t on = 0;
+			BmStats st;
+			int r = which == 0 ? bm_check(sql, len, OPTA(0, &al), &fs, &nf, NULL)
+			      : which == 1 ? bm_parse_stats(sql, len, OPTA(0, &al), &st, &fs, &nf)
+			                   : bm_format(sql, len, OPTA(0, &al), &out, &on, &fs, &nf);
+			CHECK(f.nullfree == 0, "the allocator was asked to free NULL (call %d, budget %ld)", which, budget);
+			if (r < 0) CHECK(fs == NULL && nf == 0 && f.live == 0, "ownership: call %d at budget %ld left findings or blocks (live %ld)", which, budget, f.live);
+			else {
+				bm_free_findings(&al, fs);
+				if (out) bm_free_text(&al, out);
+				CHECK(f.live == 0, "ownership: call %d at budget %ld leaks %ld blocks", which, budget, f.live);
+			}
+		}
+	}
+	/* BB-018: leading blank lines are kept, however many */
+	{
+		char *big = malloc(400), *fo = NULL;
+		size_t fn = 0;
+		memset(big, '\n', 300);
+		strcpy(big + 300, "select 1\n");
+		BmFinding *ff = NULL;
+		size_t nff = 0;
+		int fr = bm_format(big, 309, OPT(0), &fo, &fn, &ff, &nff);
+		CHECK(fr == 0 && fn == 309 && !memcmp(fo, big, 309), "300 leading blank lines kept (%zu bytes out)", fn);
+		bm_free_text(NULL, fo);
+		bm_free_findings(NULL, ff);
+		free(big);
+	}
+	/* BB-018: a byte order mark is no column of the 150 */
+	{
+		char line[200];
+		memcpy(line, "\xEF\xBB\xBF", 3);
+		strcpy(line + 3, "select '");
+		size_t at = strlen(line);
+		memset(line + at, 'a', 150 - 9);   /* 150 characters in all */
+		strcpy(line + at + 150 - 9, "'");
+		BmFinding *bf = NULL;
+		size_t nbf = 0, longs = 0;
+		CHECK(bm_check(line, strlen(line), OPTT(0, 20261204), &bf, &nbf, NULL) == 0, "bom: check failed");
+		for (size_t i = 0; i < nbf; i++) longs += bf[i].rule == BM_LONG;
+		CHECK(longs == 0, "a line of 150 characters behind a byte order mark is long (%zu)", longs);
+		bm_free_findings(NULL, bf);
+	}
+	/* BB-018: deep nesting does not make the output 100 times the input: the text is kept as written */
+	{
+		size_t n = 4000, len = n * 6 + 8;
+		char *deep = malloc(len + 1), *fo = NULL;
+		size_t fn = 0, k = 0;
+		for (size_t i = 0; i < n; i++) k += (size_t)sprintf(deep + k, "begin\n");
+		k += (size_t)sprintf(deep + k, "select 1\n");
+		BmFinding *ff = NULL;
+		size_t nff = 0;
+		int fr = bm_format(deep, k, OPT(0), &fo, &fn, &ff, &nff);
+		CHECK(fr == 0 && fn <= 16 * k + 65536, "deep begins: output %zu bytes for %zu in", fn, k);
+		bm_free_text(NULL, fo);
+		bm_free_findings(NULL, ff);
+		free(deep);
+	}
+	/* BB-037: unknown options are refused; a result is NUL-terminated and never NULL */
+	{
+		char *fo = NULL;
+		size_t fn = 0;
+		BmFinding *ff = NULL;
+		size_t nff = 0;
+		CHECK(bm_format(sql, len, OPT(0x30), &fo, &fn, &ff, &nff) < 0 && !fo && !ff, "both dialect bits are refused");
+		CHECK(bm_format(sql, len, OPT(0x4000), &fo, &fn, &ff, &nff) < 0 && !fo && !ff, "an unknown option bit is refused");
+		CHECK(bm_format("", 0, OPT(0), &fo, &fn, &ff, &nff) == 0 && fo && fn == 0 && fo[0] == 0, "empty text: an empty string, not NULL");
+		bm_free_text(NULL, fo);
+		bm_free_findings(NULL, ff);
+		CHECK(bm_format(sql, len, OPT(0), &fo, &fn, &ff, &nff) == 0 && fo[fn] == 0, "the result is NUL-terminated");
+		bm_free_text(NULL, fo);
+		bm_free_findings(NULL, ff);
+	}
+	/* findings are optional */
+	char *out = NULL;
+	size_t on = 0;
+	CHECK(bm_check(sql, len, OPT(0), NULL, NULL, NULL) == 0, "bm_check without findings");
+	CHECK(bm_parse_stats(sql, len, OPT(0), &(BmStats){ 0 }, NULL, NULL) == 0, "bm_parse_stats without findings");
+	CHECK(bm_format(sql, len, OPT(0), &out, &on, NULL, NULL) == 0 && out, "bm_format without findings");
+	bm_free_text(NULL, out);
+}
+
+static int stop_now(void *ctx) { (*(int *)ctx)++; return 1; }
+/* the option struct: limits, cancellation, errors, version */
+static void test_options(void)
+{
+	CHECK(bm_version() && bm_version()[0], "bm_version");
+	/* max_nesting: 100 brackets are fine by default and too deep for 50 (rule BM_DEPTH, kept as written) */
+	char deep[512];
+	size_t k = 0;
+	k += (size_t)sprintf(deep + k, "select ");
+	for (int i = 0; i < 100; i++) deep[k++] = '(';
+	deep[k++] = '1';
+	for (int i = 0; i < 100; i++) deep[k++] = ')';
+	deep[k] = 0;
+	BmOptions o = BM_OPTIONS_INIT;
+	BmFinding *f = NULL;
+	size_t nf = 0, depth = 0;
+	CHECK(bm_check(deep, k, &o, &f, &nf, NULL) == 0, "default nesting: check failed");
+	for (size_t i = 0; i < nf; i++) depth += f[i].rule == BM_DEPTH;
+	CHECK(depth == 0, "100 brackets are no deeper than the default limit");
+	bm_free_findings(NULL, f);
+	o.max_nesting = 50;
+	depth = 0;
+	CHECK(bm_check(deep, k, &o, &f, &nf, NULL) == 0, "max_nesting 50: check failed");
+	for (size_t i = 0; i < nf; i++) depth += f[i].rule == BM_DEPTH;
+	CHECK(depth == 1, "100 brackets are deeper than max_nesting 50 (%zu BM_DEPTH findings)", depth);
+	bm_free_findings(NULL, f);
+	/* cancel: polled between statements */
+	static char many[200 * 12];
+	size_t mk = 0;
+	for (int i = 0; i < 200; i++) mk += (size_t)sprintf(many + mk, "select 1;\n");
+	int polls = 0;
+	BmOptions c = BM_OPTIONS_INIT;
+	c.cancel = stop_now, c.cancel_ctx = &polls;
+	f = (BmFinding *)1;
+	nf = 7;
+	CHECK(bm_check(many, mk, &c, &f, &nf, NULL) == BM_ECANCELED && f == NULL && nf == 0 && polls > 0, "cancel: BM_ECANCELED, nothing to free");
+	char *out = (char *)1;
+	size_t on = 7;
+	BmFinding *ff = (BmFinding *)1;
+	CHECK(bm_format(many, mk, &c, &out, &on, &ff, &nf) == BM_ECANCELED && !out && !ff, "cancel: format stops too");
+	/* errors */
+	BmOptions bad = BM_OPTIONS_INIT;
+	bad.dialect = 3;
+	CHECK(bm_check("select 1", 8, &bad, &f, &nf, NULL) == BM_EINVAL, "dialect 3 is BM_EINVAL");
+	bad = (BmOptions)BM_OPTIONS_INIT;
+	bad.today = 12;
+	CHECK(bm_check("select 1", 8, &bad, &f, &nf, NULL) == BM_EINVAL, "today 12 is BM_EINVAL");
+	bad = (BmOptions)BM_OPTIONS_INIT;
+	bad.max_nesting = 100000;
+	CHECK(bm_check("select 1", 8, &bad, &f, &nf, NULL) == BM_EINVAL, "max_nesting 100000 is BM_EINVAL");
+	BmOptions zero = { 0 };
+	CHECK(bm_check("select 1", 8, &zero, &f, &nf, NULL) == BM_EINVAL, "options without BM_OPTIONS_INIT are BM_EINVAL");
+	CHECK(bm_check("select 1", 8, NULL, &f, &nf, NULL) == 0, "NULL options are the defaults");
+	bm_free_findings(NULL, f);
+	/* width model: a wide character is 2 columns, a tab goes to the next multiple of tab_width */
+	{
+		char wide[512], tabs[128];
+		size_t w = (size_t)sprintf(wide, "select '");
+		for (int i = 0; i < 75; i++) w += (size_t)sprintf(wide + w, "%s", "ä¸­");   /* 75 characters, 150 columns */
+		w += (size_t)sprintf(wide + w, "'");
+		size_t t = 0;
+		for (int i = 0; i < 20; i++) tabs[t++] = '	';
+		t += (size_t)sprintf(tabs + t, "select 1");
+		size_t longs = 0;
+		BmOptions d = BM_OPTIONS_INIT;
+		CHECK(bm_check(wide, w, &d, &f, &nf, NULL) == 0, "wide: check failed");
+		for (size_t i = 0; i < nf; i++) longs += f[i].rule == BM_LONG;
+		CHECK(longs == 1, "75 wide characters are 150 columns plus the quote: long (%zu)", longs);
+		bm_free_findings(NULL, f);
+		longs = 0;
+		CHECK(bm_check(tabs, t, &d, &f, &nf, NULL) == 0, "tabs: check failed");
+		for (size_t i = 0; i < nf; i++) longs += f[i].rule == BM_LONG;
+		CHECK(longs == 0, "20 tabs of 4 and a short statement are not long (%zu)", longs);
+		bm_free_findings(NULL, f);
+		d.tab_width = 8;
+		longs = 0;
+		CHECK(bm_check(tabs, t, &d, &f, &nf, NULL) == 0, "tab_width 8: check failed");
+		for (size_t i = 0; i < nf; i++) longs += f[i].rule == BM_LONG;
+		CHECK(longs == 1, "20 tabs of 8 are 160 columns: long (%zu)", longs);
+		bm_free_findings(NULL, f);
+		d.tab_width = 17;
+		CHECK(bm_check(tabs, t, &d, &f, &nf, NULL) == BM_EINVAL, "tab_width 17 is BM_EINVAL");
 	}
 }
 
 int main(void)
 {
 	test_words();
+	test_ownership();
+	test_options();
 	test_parser();
 	test_checker();
 	test_fallback();

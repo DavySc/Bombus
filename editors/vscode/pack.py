@@ -1,9 +1,10 @@
 """Packs the extension into build/bombus-VERSION.vsix (the repository's), without
 vsce: a .vsix is a zip with a manifest, a content-types file and the
 extension's files under extension/. The bombus binaries in build/dist/PLATFORM/
-(dist.sh builds them) go in as extension/bin/PLATFORM/, so the extension needs
+(built for each platform with a C compiler) go in as extension/bin/PLATFORM/, so the extension needs
 nothing else installed."""
-import json, os, zipfile
+import json, os, sys, zipfile
+from xml.sax.saxutils import escape
 
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.normpath(os.path.join(here, '..', '..'))
@@ -11,20 +12,27 @@ pkg = json.load(open(os.path.join(here, 'package.json'), encoding='utf-8'))
 files = ['package.json', 'extension.js', 'README.md']
 dist = os.path.join(root, 'build', 'dist')
 binaries = []
+no_binaries = '--no-binaries' in sys.argv   # a package without them runs bombus from PATH or bombus.path
 if os.path.isdir(dist):
     for platform in sorted(os.listdir(dist)):
         for name in ('bombus', 'bombus.exe'):
             if os.path.isfile(os.path.join(dist, platform, name)):
                 binaries.append((os.path.join(dist, platform, name), f'extension/bin/{platform}/{name}'))
+def q(v):
+    return escape(v, {'"': '&quot;'})
+
+
+if not binaries and not no_binaries:
+    sys.exit('pack.py: no bombus binaries in build/dist/PLATFORM/: build them first, or pass --no-binaries')
 manifest = f'''<?xml version="1.0" encoding="utf-8"?>
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011">
   <Metadata>
-    <Identity Language="en-US" Id="{pkg['name']}" Version="{pkg['version']}" Publisher="{pkg['publisher']}" />
-    <DisplayName>{pkg['displayName']}</DisplayName>
-    <Description xml:space="preserve">{pkg['description']}</Description>
-    <Categories>{','.join(pkg['categories'])}</Categories>
+    <Identity Language="en-US" Id="{q(pkg['name'])}" Version="{q(pkg['version'])}" Publisher="{q(pkg['publisher'])}" />
+    <DisplayName>{escape(pkg['displayName'])}</DisplayName>
+    <Description xml:space="preserve">{escape(pkg['description'])}</Description>
+    <Categories>{escape(','.join(pkg['categories']))}</Categories>
     <Properties>
-      <Property Id="Microsoft.VisualStudio.Code.Engine" Value="{pkg['engines']['vscode']}" />
+      <Property Id="Microsoft.VisualStudio.Code.Engine" Value="{q(pkg['engines']['vscode'])}" />
       <Property Id="Microsoft.VisualStudio.Code.ExtensionKind" Value="workspace" />
     </Properties>
   </Metadata>
@@ -39,6 +47,7 @@ overrides = ''.join(f'<Override PartName="/{inside}" ContentType="application/oc
 types = f'''<?xml version="1.0" encoding="utf-8"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension=".json" ContentType="application/json" /><Default Extension=".js" ContentType="application/javascript" /><Default Extension=".md" ContentType="text/markdown" /><Default Extension=".vsixmanifest" ContentType="text/xml" /><Default Extension=".exe" ContentType="application/octet-stream" />{overrides}</Types>
 '''
+os.makedirs(os.path.join(root, 'build'), exist_ok=True)
 out = os.path.join(root, 'build', f"{pkg['name']}-{pkg['version']}.vsix")
 with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
     z.writestr('extension.vsixmanifest', manifest)
@@ -50,4 +59,4 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
         info.external_attr = 0o100755 << 16   # a regular file, executable on Unix
         info.compress_type = zipfile.ZIP_DEFLATED
         z.writestr(info, open(f, 'rb').read())
-print(f'{out} ({len(binaries)} binaries: {", ".join(i.split("/")[2] for _, i in binaries) or "none, run dist.sh"})')
+print(f'{out} ({len(binaries)} binaries: {", ".join(i.split("/")[2] for _, i in binaries) or "none"})')

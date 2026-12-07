@@ -33,7 +33,8 @@ is lint, not a reason to break.
 | `declare` | first variable on the `declare` line, the rest aligned under it (+8); or `declare` alone, every variable at +4, as written |
 | `update ... set` | `set first = ...,` then the rest aligned under the first (+4) |
 | `group by`, `order by` | keyword alone, items at +4 |
-| insert column list, `values` row | `(` alone at the statement's column, items at +4, `)` alone |
+| `values` row | `(` alone at the statement's column, items at +4, `)` alone |
+| insert column list over more lines | one column per line, the first after the `(`, each at the `(` + 4; where the `(` and the `)` stand is as written |
 | routine parameters | `(` and `)` alone at the `create`'s column, each parameter at `create` + 3, `as` at the `create`'s column |
 | `exec` parameters | `exec proc` alone, each parameter at +4 |
 
@@ -100,6 +101,9 @@ is lint, not a reason to break.
 
 ## N. Line breaks the style does not call for
 
+A string, name or comment that itself spans lines counts as a line break in the list it sits in: a list with such a
+token is written one item per line, whatever the author did around it. (The author wrote a line break there.)
+
 Every line break must be called for. A break is called for before a token that a rule above places
 (a clause, a list item, `when`, a `)` alone, ...), before a statement, a clause or a bracketed
 query, list or expression, and in the clause words the parser keeps as tokens (`returns`, a
@@ -157,6 +161,9 @@ The formatter also keeps:
 - blank lines before the first token and after the last, and the final line break as written;
 - the line ending of the text's first line, for every line break it writes (a text with a lone CR,
   not followed by LF, is kept as written);
+  `--check` reports every other line end (a CRLF in an LF file, an LF in a CRLF file), a CR that is no
+  line end and a form feed or vertical tab: whatever formatting would change, `--check` reports (the
+  fuzzer's agreement gate);
 - tabs in a gap become spaces (a gap is regenerated); tabs inside a string or comment stay;
 - a `;` that starts a line before its statement is glued to it (`; with` becomes `;with`): such a
   `;` stands for the statement in the indentation rules, whatever the gap after it.

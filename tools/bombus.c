@@ -19,13 +19,13 @@
 #include "bombus.h"
 
 /* the release; build.sh checks it against the extension's package.json */
-#define BM_VERSION "0.4.3"
+#define BM_VERSION "0.5.0"
 static const char version_text[] = "bombus " BM_VERSION "\n";
 
 static const char usage_text[] =
 	"bombus: formats T-SQL in the Bombus code style, and checks it.\n"
 	"\n"
-	"usage: bombus [-t] [--dialect D] [-w | --check] [--lint | --lint-error] [--json] [-q] [--name NAME]\n"
+	"usage: bombus [-t] [--dialect D] [-w | --check] [--lint | --lint-error] [--json | --sarif] [-q] [--name NAME]\n"
 	"               [--range A:Z | --lines A:Z] [FILE... | -]\n"
 	"       bombus --version | --help\n"
 	"\n"
@@ -39,9 +39,16 @@ static const char usage_text[] =
 	"  --json       findings as one JSON object per line on stderr: file, line, column,\n"
 	"               offset (with --check; bytes in the input), rule, lint, message, fix,\n"
 	"               have/want (indent)\n"
+	"  --sarif      with --check: the findings as one SARIF 2.1.0 document on stdout (GitHub code\n"
+	"               scanning, Azure DevOps); problems are errors, style findings warnings, lint notes\n"
 	"  -t           the text is a code-generator template ([PARAM] placeholders)\n"
 	"  --dialect D  the SQL dialect: tsql (default), db2 (Db2 for i SQL PL) or pg\n"
 	"               (PostgreSQL); the style is the T-SQL one wherever they agree\n"
+	"  --today D    the date (YYYYMMDD) the version lint judges by (default: today), so a build or\n"
+	"               a test gives the same findings on any day\n"
+	"  --tab-width N  the columns a tab advances to the next multiple of (default 4, 1 to 16)\n"
+	"  --max-nesting N  statements nested deeper are kept as written (default 400, at most 5000)\n"
+	"  --max-bytes N  refuse a text larger than N bytes (exit 2, file unchanged)\n"
 	"  -q           no findings on stderr\n"
 	"  --name NAME  the name stdin's findings carry (default <stdin>)\n"
 	"  --range A:Z  format only the tokens that start in bytes [A, Z) of the text (an\n"
@@ -69,7 +76,9 @@ static const char usage_text[] =
 	"  bombus --check --lint proc.sql\n"
 	"  cat template.sql | bombus -t - \n";
 
-static char *read_all(FILE *f, size_t *n)
+static int too_big;
+static const char **g_files;
+static char *read_all(FILE *f, size_t *n, size_t max)
 {
 	size_t cap = 1 << 16, len = 0;
 	char *b = malloc(cap);
@@ -82,6 +91,7 @@ static char *read_all(FILE *f, size_t *n)
 		}
 		size_t k = fread(b + len, 1, cap - len, f);
 		len += k;
+		if (max && len > max) { too_big = 1; free(b); return NULL; }
 		if (k == 0) break;
 	}
 	if (ferror(f)) { free(b); return NULL; }
@@ -104,8 +114,8 @@ static int put(Buf *o, const char *s, size_t n)
 }
 
 typedef struct {
-	unsigned opts;
-	int check, lint, lint_error, json, quiet, status, range;
+	BmOptions opt;          /* flags, dialect, --today */
+	int check, lint, lint_error, json, sarif, quiet, status, range;
 	size_t ra, rz;          /* --range: bytes */
 	size_t la, lz;          /* --lines: from, to (1-based, inclusive); 0 = not given */
 	size_t base;            /* the offset of the piece being checked in its file (Markdown) */
@@ -128,6 +138,80 @@ static void json_string(FILE *o, const char *s)
 	fputc('"', o);
 }
 
+/* --sarif: the results of every file, collected as JSON text, written as one document at the end */
+static Buf g_sarif;
+static size_t g_sarif_n;
+static int g_sarif_oom;
+static void sput(const char *s) { if (put(&g_sarif, s, strlen(s))) g_sarif_oom = 1; }
+static void sjson(const char *s)
+{
+	char t[8];
+	sput("\"");
+	for (; *s; s++) {
+		unsigned char c = (unsigned char)*s;
+		if (c == '"' || c == '\\') { t[0] = '\\', t[1] = (char)c, t[2] = 0; }
+		else if (c == '\n') strcpy(t, "\\n");
+		else if (c == '\t') strcpy(t, "\\t");
+		else if (c == '\r') strcpy(t, "\\r");
+		else if (c < 0x20) snprintf(t, sizeof t, "\\u%04x", c);
+		else { t[0] = (char)c, t[1] = 0; }
+		sput(t);
+	}
+	sput("\"");
+}
+/* a file name as a URI reference: forward slashes, the characters a URI does not allow percent-encoded */
+static void suri(const char *s)
+{
+	char t[8];
+	sput("\"");
+	if (((s[0] | 32) >= 'a' && (s[0] | 32) <= 'z') && s[1] == ':') sput("file:///");   /* a Windows drive path */
+	for (; *s; s++) {
+		unsigned char c = (unsigned char)*s;
+		if (c == '\\') strcpy(t, "/");
+		else if (c <= 0x20 || c == 0x7f || strchr("%#?<>[]{}|^`\"", c)) snprintf(t, sizeof t, "%%%02X", c);
+		else { t[0] = (char)c, t[1] = 0; }
+		sput(t);
+	}
+	sput("\"");
+}
+static const char *sarif_level(int rule) { return bm_rule_is_lint(rule) ? "note" : rule < BM_WHITESPACE ? "error" : "warning"; }
+static void sarif_result(const char *name, size_t line, size_t col, const BmFinding *f)
+{
+	char t[160];
+	sput(g_sarif_n++ ? ",\n" : "\n");
+	snprintf(t, sizeof t, "{\"ruleId\":\"%s\",\"level\":\"%s\",\"message\":{\"text\":", bm_rule_name(f->rule), sarif_level(f->rule));
+	sput(t);
+	size_t cap = strlen(f->msg) + (f->fix ? strlen(f->fix) : 0) + 96;
+	char *m = malloc(cap);
+	if (!m) { g_sarif_oom = 1; return; }
+	if (f->rule == BM_INDENT && f->want >= 0) snprintf(m, cap, "indented %d, should be %d: %s", f->have, f->want, f->msg);
+	else if (f->rule == BM_LONG && f->have >= 0) snprintf(m, cap, "%s (%d)", f->msg, f->have);
+	else snprintf(m, cap, "%s", f->msg);
+	if (f->fix) { size_t l = strlen(m); snprintf(m + l, cap - l, "; fix: %s", f->fix); }
+	sjson(m);
+	free(m);
+	sput("},\"locations\":[{\"physicalLocation\":{\"artifactLocation\":{\"uri\":");
+	suri(name);
+	snprintf(t, sizeof t, "},\"region\":{\"startLine\":%zu,\"startColumn\":%zu}}}]}", line, col);
+	sput(t);
+}
+/* the whole SARIF 2.1.0 document: the rules of the library, then the results */
+static int sarif_write(void)
+{
+	char t[256];
+	fputs("{\"$schema\":\"https://json.schemastore.org/sarif-2.1.0.json\",\"version\":\"2.1.0\",\"runs\":[{\"tool\":{\"driver\":{\"name\":\"Bombus\",\"version\":", stdout);
+	snprintf(t, sizeof t, "\"%s\",\"rules\":[", bm_version());
+	fputs(t, stdout);
+	for (int k = 1; k < BM_RULE_COUNT; k++) {
+		snprintf(t, sizeof t, "%s{\"id\":\"%s\",\"defaultConfiguration\":{\"level\":\"%s\"}}", k > 1 ? "," : "", bm_rule_name(k), sarif_level(k));
+		fputs(t, stdout);
+	}
+	fputs("]}},\"columnKind\":\"unicodeCodePoints\",\"results\":[", stdout);
+	if (g_sarif.n && fwrite(g_sarif.b, 1, g_sarif.n, stdout) != g_sarif.n) return -1;
+	fputs("\n]}]}\n", stdout);
+	return fflush(stdout) == 0 ? 0 : -1;
+}
+
 /* path:line:col: rule: message, the line counted from line0 (a piece of a
    larger text); *pos, *line, *lstart carry the scan between findings in
    text order. With --json one JSON object per line instead */
@@ -137,7 +221,9 @@ static void print_finding(const Run *r, const char *b, size_t line0, const BmFin
 	if (f->at < *pos || *pos == 0) *pos = 0, *line = line0, *lstart = 0;
 	for (; *pos < f->at; ++*pos) if (b[*pos] == '\n') ++*line, *lstart = *pos + 1;
 	size_t col = 1;
-	for (size_t j = *lstart; j < f->at; j++) col += ((unsigned char)b[j] & 0xC0) != 0x80;
+	size_t j0 = *lstart == 0 && r->base == 0 && f->at >= 3 && !memcmp(b, "\xEF\xBB\xBF", 3) ? 3 : *lstart;   /* a byte order mark is no column */
+	for (size_t j = j0; j < f->at; j++) col += ((unsigned char)b[j] & 0xC0) != 0x80;
+	if (r->sarif) { sarif_result(name, *line, col, f); return; }
 	if (r->json) {
 		fputs("{\"file\":", stderr);
 		json_string(stderr, name);
@@ -236,7 +322,7 @@ static int piece(Run *r, const char *src, size_t n, size_t line0, Buf *out)
 	BmFinding *fs;
 	size_t nf, pos = 0, line = line0, lstart = 0;
 	if (r->check) {
-		if (bm_check(src, n, NULL, r->opts, &fs, &nf, NULL) < 0) return -1;
+		if (bm_check(src, n, &r->opt, &fs, &nf, NULL) < 0) return -1;
 		for (size_t k = 0; k < nf; k++) {
 			if ((!bm_rule_is_lint(fs[k].rule) || (r->lint_error && shown(&fs[k], 1))) && r->status < 1) r->status = 1;
 			if (!r->quiet && shown(&fs[k], r->lint)) print_finding(r, src, line0, &fs[k], &pos, &line, &lstart);
@@ -244,12 +330,12 @@ static int piece(Run *r, const char *src, size_t n, size_t line0, Buf *out)
 	} else {
 		char *o;
 		size_t on;
-		if (bm_format(src, n, NULL, r->opts, &o, &on, &fs, &nf) < 0) return -1;
+		if (bm_format(src, n, &r->opt, &o, &on, &fs, &nf) < 0) return -1;
 		int bad = 0;
 		size_t ra = 0, rz = 0, oa = 0, oz = on;   /* --range: the edit, in the input and in the formatted text */
 		if (r->range) {
 			ra = r->ra < n ? r->ra : n, rz = r->rz < n ? r->rz : n;
-			bad = bm_edit(src, n, o, on, NULL, r->opts, &ra, &rz, &oa, &oz);
+			bad = bm_edit(src, n, o, on, &r->opt, &ra, &rz, &oa, &oz);
 		}
 		for (size_t k = 0; k < nf && !bad; k++) {
 			/* kept as written: unparsed, unclosed, or the formatter gave up; with a range only those inside it count
@@ -261,7 +347,7 @@ static int piece(Run *r, const char *src, size_t n, size_t line0, Buf *out)
 			BmFinding *cs;
 			size_t cn;
 			size_t qa = r->ra < n ? r->ra : n, qz = r->rz < n ? r->rz : n;
-			if (bm_check(src, n, NULL, r->opts, &cs, &cn, NULL) == 0) {
+			if (bm_check(src, n, &r->opt, &cs, &cn, NULL) == 0) {
 				for (size_t k = 0; k < cn; k++) if (cs[k].rule < BM_WHITESPACE && cs[k].at >= qa && cs[k].at < qz) { r->status = 1; break; }
 				bm_free_findings(NULL, cs);
 			}
@@ -348,34 +434,62 @@ static int has_fence(const char *s, size_t n)
 	return 0;
 }
 
-int main(int argc, char **argv)
+static int cli(int argc, char **argv)
 {
 #ifdef _WIN32
 	_setmode(_fileno(stdout), _O_BINARY);   /* the text's own line breaks */
 	_setmode(_fileno(stdin), _O_BINARY);
 #endif
-	Run r = { 0 };
+	Run r = { .opt = BM_OPTIONS_INIT };
 	r.name = "<stdin>";
 	int in_place = 0, nfiles = 0;
+	size_t maxbytes = 0;
 	const char *stdin_name = "<stdin>";
 	const char **files = calloc((size_t)argc + 1, sizeof *files);
 	if (!files) return 2;
+	g_files = files;
+	int options = 1;   /* up to `--`: after it every argument is a file */
 	for (int i = 1; i < argc; i++) {
 		const char *a = argv[i];
-		if (!strcmp(a, "-t") || !strcmp(a, "--template")) r.opts |= BM_OPT_TEMPLATE;
+		if (options && !strcmp(a, "--")) { options = 0; continue; }
+		if (options && i + 1 >= argc && (!strcmp(a, "--dialect") || !strcmp(a, "--name") || !strcmp(a, "--range") || !strcmp(a, "--lines")
+		                                  || !strcmp(a, "--max-bytes") || !strcmp(a, "--today") || !strcmp(a, "--tab-width") || !strcmp(a, "--max-nesting"))) {
+			fprintf(stderr, "bombus: %s needs a value\n", a);
+			return 2;
+		}
+		if (!options) { files[nfiles++] = a; continue; }
+		if (!strcmp(a, "-t") || !strcmp(a, "--template")) r.opt.flags |= BM_TEMPLATE;
 		else if (!strcmp(a, "-w")) in_place = 1;
 		else if (!strcmp(a, "--check")) r.check = 1;
 		else if (!strcmp(a, "--lint")) r.lint = 1;
 		else if (!strcmp(a, "--lint-error")) r.lint = r.lint_error = 1;
 		else if (!strcmp(a, "--json")) r.json = 1;
+		else if (!strcmp(a, "--sarif")) r.sarif = 1;
 		else if (!strcmp(a, "--version")) { fputs(version_text, stdout); return 0; }
 		else if (!strcmp(a, "-q")) r.quiet = 1;
 		else if (!strcmp(a, "--dialect") && i + 1 < argc) {
 			const char *d = argv[++i];
-			r.opts &= ~(unsigned)BM_OPT_DIALECT;
-			if (!strcmp(d, "db2")) r.opts |= BM_OPT_DB2;
-			else if (!strcmp(d, "pg") || !strcmp(d, "postgresql")) r.opts |= BM_OPT_PG;
+			r.opt.dialect = BM_TSQL;
+			if (!strcmp(d, "db2")) r.opt.dialect = BM_DB2;
+			else if (!strcmp(d, "pg") || !strcmp(d, "postgresql")) r.opt.dialect = BM_PG;
 			else if (strcmp(d, "tsql") && strcmp(d, "t-sql") && strcmp(d, "mssql")) { fprintf(stderr, "bombus: --dialect is tsql, db2 or pg\n"); return 2; }
+		}
+		else if (!strcmp(a, "--today") && i + 1 < argc) {
+			char *e;
+			r.opt.today = strtol(argv[++i], &e, 10);
+			if (*e || r.opt.today < 19000101 || r.opt.today > 99991231) { fprintf(stderr, "bombus: --today wants YYYYMMDD\n"); return 2; }
+		}
+		else if (!strcmp(a, "--max-bytes") && i + 1 < argc) {
+			char *e;
+			maxbytes = (size_t)strtoull(argv[++i], &e, 10);
+			if (*e || !maxbytes) { fprintf(stderr, "bombus: --max-bytes wants a positive number\n"); return 2; }
+		}
+		else if ((!strcmp(a, "--tab-width") || !strcmp(a, "--max-nesting")) && i + 1 < argc) {
+			int tw = !strcmp(a, "--tab-width");
+			char *e;
+			unsigned long v = strtoul(argv[++i], &e, 10);
+			if (*e || v < 1 || v > (tw ? 16UL : 5000UL)) { fprintf(stderr, "bombus: %s wants a number from 1 to %d\n", a, tw ? 16 : 5000); return 2; }
+			if (tw) r.opt.tab_width = (unsigned)v; else r.opt.max_nesting = (unsigned)v;
 		}
 		else if (!strcmp(a, "--name") && i + 1 < argc) stdin_name = argv[++i];
 		else if (!strcmp(a, "--range") && i + 1 < argc) {
@@ -400,6 +514,7 @@ int main(int argc, char **argv)
 	if (r.la && r.range) { fprintf(stderr, "bombus: --range and --lines do not go together\n"); return 2; }
 	if (r.la) r.range = 1;
 	if (r.range && (r.check || nfiles > 1)) { fprintf(stderr, "bombus: --range and --lines format one text, without --check\n"); return 2; }
+	if (r.sarif && (!r.check || r.json)) { fprintf(stderr, "bombus: --sarif goes with --check, and not with --json\n"); return 2; }
 	if (in_place && r.check) { fprintf(stderr, "bombus: -w and --check do not go together\n"); return 2; }
 	if (!in_place && !r.check && nfiles > 1) { fprintf(stderr, "bombus: several files: use -w to write each back, or --check\n"); return 2; }
 	int status = 0;
@@ -411,8 +526,10 @@ int main(int argc, char **argv)
 		FILE *f = from_stdin ? stdin : fopen(path, "rb");
 		if (!f) { perror(path); status = 2; continue; }
 		size_t n;
-		char *src = read_all(f, &n);
+		too_big = 0;
+		char *src = read_all(f, &n, maxbytes);
 		if (!from_stdin) fclose(f);
+		if (!src && too_big) { fprintf(stderr, "bombus: %s is larger than --max-bytes %zu; left unchanged\n", r.name, maxbytes); status = 2; continue; }
 		if (!src) { fprintf(stderr, "bombus: cannot read %s\n", r.name); status = 2; continue; }
 		if (r.la) {   /* --lines: the bytes of those lines */
 			size_t ln = 1, at = 0;
@@ -438,6 +555,17 @@ int main(int argc, char **argv)
 		free(out.b);
 		free(src);
 	}
-	free(files);
+	if (r.sarif) {
+		if (g_sarif_oom) { fprintf(stderr, "bombus: out of memory\n"); return 2; }
+		if (sarif_write()) { fprintf(stderr, "bombus: cannot write the result\n"); return 2; }
+	}
 	return status;
+}
+
+int main(int argc, char **argv)
+{
+	int r = cli(argc, argv);
+	free(g_files);   /* every return of cli: no leak */
+	free(g_sarif.b);
+	return r;
 }

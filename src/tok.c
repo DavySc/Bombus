@@ -102,3 +102,54 @@ int bm_case_rule(const Bm *m, const Facts *f, size_t i, const char **why)
 	if (r == R_NONE && bm_builtin_function(s, n) && i + 1 < m->nt && m->t[i + 1].kind == T_LP) return *why = "a built-in function in capitals", BM_CASE;
 	return *why = r == R_NONE ? "capitals in a word" : "capitals in a name", BM_CAPS;
 }
+
+/* ---- the one width model: columns in facts, the printer and the long-line lint ---- */
+
+/* terminal columns of a code point: 0 for combining marks and zero-width characters, 2 for East Asian wide
+   characters and emoji, else 1 */
+static int cp_width(uint32_t c)
+{
+	if (c < 0x300) return 1;
+	if ((c >= 0x300 && c <= 0x36F) || (c >= 0x200B && c <= 0x200F) || (c >= 0x20D0 && c <= 0x20FF) || (c >= 0xFE00 && c <= 0xFE0F)
+	    || c == 0xFEFF || (c >= 0xE0100 && c <= 0xE01EF))
+		return 0;
+	if ((c >= 0x1100 && c <= 0x115F) || (c >= 0x2E80 && c <= 0x303E) || (c >= 0x3041 && c <= 0x33FF) || (c >= 0x3400 && c <= 0x4DBF)
+	    || (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0xA000 && c <= 0xA4CF) || (c >= 0xAC00 && c <= 0xD7A3) || (c >= 0xF900 && c <= 0xFAFF)
+	    || (c >= 0xFE30 && c <= 0xFE6F) || (c >= 0xFF00 && c <= 0xFF60) || (c >= 0xFFE0 && c <= 0xFFE6) || (c >= 0x1F300 && c <= 0x1F64F)
+	    || (c >= 0x1F900 && c <= 0x1F9FF) || (c >= 0x20000 && c <= 0x3FFFD))
+		return 2;
+	return 1;
+}
+
+/* the column after the one character at s[0] (not a line feed), at most avail bytes; *len: its bytes.  A tab goes
+   to the next multiple of tab, a CR takes no column, a byte that starts no valid UTF-8 sequence takes one */
+uint32_t bm_col_step(const char *s, size_t avail, size_t *len, uint32_t col, unsigned tab)
+{
+	unsigned char c = (unsigned char)s[0];
+	*len = 1;
+	if (c == '\t') return col + tab - col % tab;
+	if (c == '\r') return col;
+	if (c < 0x80) return col + 1;
+	if ((c & 0xC0) == 0x80) return col;   /* a stray continuation byte */
+	size_t n = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : 2;
+	if (c >= 0xF8 || n > avail) return col + 1;
+	uint32_t cp = c & (0xFF >> (n + 1));
+	for (size_t i = 1; i < n; i++) {
+		if (((unsigned char)s[i] & 0xC0) != 0x80) return col + 1;
+		cp = cp << 6 | ((unsigned char)s[i] & 0x3F);
+	}
+	*len = n;
+	return col + (uint32_t)cp_width(cp);
+}
+
+/* the column after s[0, n) written from column col (a line feed starts column 0) */
+uint32_t bm_col_after(const char *s, size_t n, uint32_t col, unsigned tab)
+{
+	for (size_t i = 0; i < n; ) {
+		if (s[i] == '\n') { col = 0; i++; continue; }
+		size_t l;
+		col = bm_col_step(s + i, n - i, &l, col, tab);
+		i += l;
+	}
+	return col;
+}

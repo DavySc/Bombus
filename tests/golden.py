@@ -21,7 +21,7 @@ Usage: python -I tests/golden.py build/bmparse.exe spec/golden
 """
 import difflib, glob, os, re, subprocess, sys
 
-LINT = {'long', 'caps', 'or', 'declare', 'columns', 'comment'}
+LINT = {'long', 'caps', 'or', 'declare', 'columns', 'comment', 'version'}
 KNOWN = {('update.out.sql', 21, 'parse'), ('update.in.sql', 21, 'parse')}
 # indent findings on lines that keep their column while the formatter moves their
 # anchor (the select above them, written with a tab)

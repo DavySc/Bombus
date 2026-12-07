@@ -23,6 +23,7 @@ typedef struct Link { uint32_t z, end; uint16_t kind; } Link;   /* an operator o
 typedef struct {
 	size_t err_at;     /* where it failed, +1 (0: not failed) */
 	size_t nested_at;  /* its first nested finding's offset, or SIZE_MAX */
+	int deep;          /* it failed at the nesting limit */
 } Memo;
 
 typedef struct {
@@ -41,12 +42,12 @@ typedef struct {
 	                      where BEGIN opens a block, not a transaction */
 	struct Link *links;   /* the operators of the chains being parsed (chain_op), innermost last */
 	size_t nlinks, clinks;
+	int deep;          /* the current statement failed at the depth limit (its message says so) */
 } P;
 #define PROCEDURAL(p) ((p)->dialect != 0)   /* Db2 or PostgreSQL: if .. then .. end if, loops, ; ends statements */
 #define DB2(p) ((p)->dialect == BM_OPT_DB2)
 #define PG(p) ((p)->dialect == BM_OPT_PG)
 
-#define MAXDEPTH 400
 
 /* ---- tokens ---- */
 
@@ -94,6 +95,8 @@ static int reserved(P *p, int w) { return bm_reserved_in(w, p->dialect); }
 /* the word of the last significant token consumed, 0 if none or not a word */
 static int last_kw(P *p) { return p->last && p->m->t[p->last - 1].kind == T_WORD ? p->m->t[p->last - 1].kw : 0; }
 static void fail(P *p) { if (!p->err) p->err_at = sig(p, 0); p->err = 1; }
+/* the nesting limit: the statement fails, and says why */
+static void deep_fail(P *p) { if (!p->err) p->deep = 1; fail(p); p->depth--; }
 static size_t bump(P *p, int role)
 {
 	size_t i = sig(p, 0);
@@ -239,9 +242,15 @@ static int proc_starter(P *p, int n)
 	    || k == K_values || for_loop_ahead(p, n) || proc_generic(p, n);
 }
 static int pg_starter(P *p, int n);
+/* statements kept as written whose first word is no keyword of ours: T-SQL REVERT, Db2 LABEL ON / COMMENT ON */
+static int generic_word(P *p, int n)
+{
+	return (PG(p) && kind(p, n) == T_WORD && p->m->src[p->m->t[sig(p, n)].s] == '\\') || word_is(p, n, "revert") || (DB2(p) && word_is(p, n, "label") && kw(p, n + 1) == K_on);
+}
 static int stmt_start(P *p, int n)
 {
 	int k = kw(p, n);
+	if (generic_word(p, n)) return line_start(p, n) || (p->last && p->m->t[p->last - 1].kind == T_SEMI);
 	if (k == K_with) return cte_ahead(p, n);
 	if (k == K_throw || k == K_enable || k == K_disable) return line_start(p, n);
 	if (DB2(p) && proc_starter(p, n)) return 1;
@@ -277,6 +286,19 @@ static int own_clause(int first, int w)
 	case K_with: return w == K_select || w == K_insert || w == K_update || w == K_delete || w == K_merge || w == K_set;
 	case K_declare: return w == K_select || w == K_with || w == K_for;
 	}
+	return 0;
+}
+static int word_is_tok(P *p, size_t t, const char *s);
+/* the text so far cannot end a statement: it stops at a comma, or at a word that wants more (grant, create
+   table, create index concurrently, ... on), so a statement word on the next line belongs to it */
+static int dangling(P *p)
+{
+	if (!p->last) return 0;
+	size_t t = p->last - 1;
+	if (p->m->t[t].kind == T_COMMA) return 1;
+	static const char *const w[] = { "grant", "deny", "revoke", "create", "alter", "drop", "table", "index", "concurrently", "unique", "clustered",
+	                                 "nonclustered", "global", "temporary", "on", "to", "from", "with", "option", NULL };
+	for (int i = 0; w[i]; i++) if (word_is_tok(p, t, w[i])) return 1;
 	return 0;
 }
 static void skip_rest(P *p, int stop_on_semi)
@@ -319,7 +341,7 @@ static void skip_rest(P *p, int stop_on_semi)
 		   mid-line (`if @x = 1 begin bad(1) return end`) */
 		if (!d && w == K_end && p->last) break;
 		if (!d && (w == K_end || w == K_else || (w == K_elseif && PROCEDURAL(p)) || (w == K_elsif && PG(p))
-		           || (stmt_start(p, 0) && !own_clause(first, w) && !open))
+		           || (stmt_start(p, 0) && !own_clause(first, w) && !open && !dangling(p)))
 		    && line_start(p, 0) && p->last) break;
 		if (!d && k == T_SEMI && !open) { if (stop_on_semi) bump(p, R_NONE); break; }
 		if (k == T_LP) d++;
@@ -399,13 +421,14 @@ static void stray_end(P *p);
 /* a query at n, through brackets (no deeper than the parser nests) */
 static int query_ahead(P *p, int n)
 {
-	for (int i = 0; i < MAXDEPTH; i++, n++) {
+	for (int i = 0; i < p->m->maxdepth; i++, n++) {
 		if (kw(p, n) == K_select || cte_ahead(p, n)) return 1;
 		if (kind(p, n) != T_LP) return 0;
 	}
 	return 0;
 }
 
+static int word_is_tok(P *p, size_t t, const char *s);
 static void args_(P *p);
 static void order_items(P *p);
 /* Db2 and PostgreSQL: arguments the expression grammar does not read (json_table
@@ -422,9 +445,14 @@ static int json_or_xml(P *p)
 	for (size_t j = 0; j < len && j < 5; j++) low[j] = (char)(s[j] >= 'A' && s[j] <= 'Z' ? s[j] + 32 : s[j]);
 	return (len > 5 && !memcmp(low, "json_", 5)) || (len > 3 && !memcmp(low, "xml", 3));
 }
+/* T-SQL rowset functions whose arguments are options, not expressions: openrowset(bulk 'f', format = 'CSV') */
+static int rowset_fn(P *p)
+{
+	return p->last && (word_is_tok(p, p->last - 1, "openrowset") || word_is_tok(p, p->last - 1, "opendatasource") || word_is_tok(p, p->last - 1, "openquery"));
+}
 static void args(P *p)
 {
-	if (!PROCEDURAL(p) || p->err || kind(p, 0) != T_LP || !json_or_xml(p)) { args_(p); return; }
+	if (p->err || kind(p, 0) != T_LP || !((PROCEDURAL(p) && json_or_xml(p)) || rowset_fn(p))) { args_(p); return; }
 	Bm *m = p->m;
 	size_t pos = p->pos, last = p->last, nn = m->nn, nf = m->nf;
 	args_(p);
@@ -468,6 +496,7 @@ static void order_items(P *p)
 	for (;;) {
 		expr(p);
 		if (!eat_kw(p, K_asc)) eat_kw(p, K_desc);
+		if (PG(p) && word_is(p, 0, "nulls") && (word_is(p, 1, "first") || word_is(p, 1, "last"))) { bump(p, R_KEYWORD); bump(p, R_KEYWORD); }
 		if (p->err || !eat_kind(p, T_COMMA)) break;
 	}
 }
@@ -745,7 +774,7 @@ static void postfix(P *p)
 static void unary(P *p)
 {
 	if (op(p, 0, "-") || op(p, 0, "+") || op(p, 0, "~")) {
-		if (++p->depth > MAXDEPTH) { fail(p); p->depth--; return; }
+		if (++p->depth > p->m->maxdepth) { deep_fail(p); return; }
 		size_t n = open_(p, N_UNARY);
 		bump(p, R_NONE);
 		unary(p);
@@ -875,7 +904,7 @@ static int operand_at(P *p, int n)
 static void not_body(P *p);
 static void not_(P *p)
 {
-	if (++p->depth > MAXDEPTH) { fail(p); p->depth--; return; }
+	if (++p->depth > p->m->maxdepth) { deep_fail(p); return; }
 	not_body(p);
 	p->depth--;
 }
@@ -910,7 +939,7 @@ static void and_(P *p)
 }
 static void expr(P *p)
 {
-	if (++p->depth > MAXDEPTH) { fail(p); p->depth--; return; }
+	if (++p->depth > p->m->maxdepth) { deep_fail(p); return; }
 	size_t mark = p->m->nn, base = p->nlinks;
 	and_(p);
 	while (!p->err && kw(p, 0) == K_or) {
@@ -932,7 +961,8 @@ static int alias_ahead(P *p)
 	int k = kind(p, 0), w = kw(p, 0);
 	if (k == T_QNAME || k == T_PARAM) return 1;
 	return k == T_WORD && !reserved(p, w) && w != K_throw && w != K_enable && w != K_disable
-	    && !(w == K_output || w == K_out) && w != K_using && w != K_try && w != K_catch && !word_is(p, 0, "window");
+	    && !(w == K_output || w == K_out) && w != K_using && w != K_try && w != K_catch && !word_is(p, 0, "window")
+	    && !(DB2(p) && word_is(p, 0, "optimize") && kw(p, 1) == K_for);
 }
 static void alias_(P *p)
 {
@@ -967,7 +997,7 @@ static void top_(P *p)
 static void table_source_body(P *p);
 static void table_source(P *p)
 {
-	if (++p->depth > MAXDEPTH) { fail(p); p->depth--; return; }
+	if (++p->depth > p->m->maxdepth) { deep_fail(p); return; }
 	table_source_body(p);
 	p->depth--;
 }
@@ -984,7 +1014,7 @@ static int join_ahead(P *p)
 static void join_body(P *p);
 static void join_(P *p)
 {
-	if (++p->depth > MAXDEPTH) { fail(p); p->depth--; return; }
+	if (++p->depth > p->m->maxdepth) { deep_fail(p); return; }
 	join_body(p);
 	p->depth--;
 }
@@ -1082,6 +1112,7 @@ static void table_source_body(P *p)
 		close_(p, c);
 	}
 	hints(p);
+	while (p->tmpl && !p->err && kind(p, 0) == T_PARAM && !line_start(p, 0)) leaf(p, N_TPARAM, R_NONE);   /* a template's join or hint after the alias */
 	if (kw(p, 0) == K_pivot || kw(p, 0) == K_unpivot) {
 		size_t v = open_(p, N_PIVOT);
 		bump(p, R_KEYWORD);
@@ -1174,7 +1205,16 @@ static void with_(P *p)
 	if (PG(p) && word_is(p, 0, "recursive")) bump(p, R_KEYWORD);
 	for (;;) {
 		size_t c = open_(p, N_CTE);
+		int xmlns = word_is(p, 0, "xmlnamespaces") && kind(p, 1) == T_LP;   /* with xmlnamespaces (..), cte as (..) */
 		bump(p, R_NAME);
+		if (xmlns) {
+			size_t cols = open_(p, N_COLUMNS);
+			paren_run(p);
+			close_(p, cols);
+			close_(p, c);
+			if (p->err || !eat_kind(p, T_COMMA)) break;
+			continue;
+		}
 		if (kind(p, 0) == T_LP) {
 			size_t cols = open_(p, N_COLUMNS);
 			paren_run(p);
@@ -1259,15 +1299,26 @@ static void query_tail(P *p)
 			else if (word_is(p, 0, "skip") && word_is(p, 1, "locked")) { bump(p, R_KEYWORD); bump(p, R_KEYWORD); }
 			close_(p, f);
 		}
-		/* Db2: an isolation clause, with ur */
-		if (DB2(p) && kw(p, 0) == K_with && !cte_ahead(p, 0) && (word_is(p, 1, "ur") || word_is(p, 1, "cs") || word_is(p, 1, "rs") || word_is(p, 1, "rr") || word_is(p, 1, "nc"))) {
+		/* Db2: for read only | for fetch only, optimize for n rows (in any order, with the isolation clause) */
+		while (DB2(p) && !p->err) {
+			if (kw(p, 0) == K_for && ((word_is(p, 1, "read") && word_is(p, 2, "only")) || (kw(p, 1) == K_fetch && word_is(p, 2, "only")))) {
+				bump(p, R_KEYWORD); bump(p, R_KEYWORD); bump(p, R_KEYWORD);
+			} else if (word_is(p, 0, "optimize") && kw(p, 1) == K_for) {
+				bump(p, R_KEYWORD); bump(p, R_KEYWORD);
+				if (kind(p, 0) == T_NUMBER || kind(p, 0) == T_VAR) bump(p, R_NONE); else fail(p);
+				if (word_is(p, 0, "row") || word_is(p, 0, "rows")) bump(p, R_KEYWORD); else fail(p);
+			} else if (kw(p, 0) == K_with && !cte_ahead(p, 0) && (word_is(p, 1, "ur") || word_is(p, 1, "cs") || word_is(p, 1, "rs") || word_is(p, 1, "rr") || word_is(p, 1, "nc"))) {
+				bump(p, R_KEYWORD); bump(p, R_KEYWORD);
+			} else break;
+		}
+		if (0 && DB2(p) && kw(p, 0) == K_with && !cte_ahead(p, 0) && (word_is(p, 1, "ur") || word_is(p, 1, "cs") || word_is(p, 1, "rs") || word_is(p, 1, "rr") || word_is(p, 1, "nc"))) {
 			bump(p, R_KEYWORD); bump(p, R_KEYWORD);
 		}
 	}
 }
 static void query(P *p)
 {
-	if (++p->depth > MAXDEPTH) { fail(p); p->depth--; return; }
+	if (++p->depth > p->m->maxdepth) { deep_fail(p); return; }
 	if (cte_ahead(p, 0)) with_(p);
 	size_t mark = p->m->nn, base = p->nlinks;
 	query_term(p);
@@ -1475,7 +1526,7 @@ static void generic(P *p)
 static void var_decl(P *p)
 {
 	size_t n = open_(p, N_VAR_DECL);
-	if (kind(p, 0) != T_VAR) fail(p); else bump(p, R_NONE);
+	if (kind(p, 0) != T_VAR && !(p->tmpl && kind(p, 0) == T_PARAM)) fail(p); else bump(p, R_NONE);
 	eat_kw(p, K_as);
 	type_(p);
 	if (eat_op(p, "=")) expr(p);
@@ -1565,21 +1616,43 @@ static void set_(P *p)
 	skip_rest(p, 1);
 	close_(p, n);
 }
+/* if .. [else if .. [else ..]]: a ladder of any length is a loop, not recursion (the tree is the same:
+   each else holds the next if); the nodes are closed innermost first once the ladder ends */
+static void if_chain(P *p)
+{
+	Bm *m = p->m;
+	size_t cap = 32, ns = 0;
+	size_t *open = m->al.realloc(m->al.ctx, NULL, cap * sizeof *open);
+	if (!open) { m->oom = 1; fail(p); return; }
+	for (;;) {
+		if (ns + 2 > cap) {
+			size_t *nb = m->al.realloc(m->al.ctx, open, (cap * 2) * sizeof *open);
+			if (!nb) { m->oom = 1; fail(p); break; }
+			open = nb, cap *= 2;
+		}
+		open[ns++] = open_(p, N_IF);
+		need_kw(p, K_if);
+		expr(p);
+		if (!p->err && !(p->tmpl && at_end(p))) statement(p);   /* a template may hold just the header */
+		if (p->err) break;
+		while (kind(p, 0) == T_SEMI) bump(p, R_NONE);
+		if (kw(p, 0) != K_else) break;
+		open[ns++] = open_(p, N_ELSE);
+		bump(p, R_KEYWORD);
+		if (kw(p, 0) == K_if) continue;
+		statement(p);
+		break;
+	}
+	while (ns) close_(p, open[--ns]);
+	m->al.realloc(m->al.ctx, open, 0);
+}
 static void cond_stmt(P *p, int node, int k)
 {
+	if (node == N_IF) { if_chain(p); return; }
 	size_t n = open_(p, node);
 	need_kw(p, k);
 	expr(p);
 	if (!p->err && !(p->tmpl && at_end(p))) statement(p);   /* a template may hold just the header */
-	if (node == N_IF && !p->err) {
-		while (kind(p, 0) == T_SEMI) bump(p, R_NONE);
-		if (kw(p, 0) == K_else) {
-			size_t e = open_(p, N_ELSE);
-			bump(p, R_KEYWORD);
-			statement(p);
-			close_(p, e);
-		}
-	}
 	close_(p, n);
 }
 /* a template may end inside a block: its END is in another template */
@@ -1730,9 +1803,22 @@ static int clause_ahead(P *p)
 	    || w == K_union || w == K_except || w == K_intersect || ((w == K_group || w == K_order) && kw(p, 1) == K_by)
 	    || (PROCEDURAL(p) && w == K_when && (kw(p, 1) == K_matched || (kw(p, 1) == K_not && kw(p, 2) == K_matched)));
 }
+/* a template: parameters, then a clause on the same line (`[M] order by 1`, `[M] and b = 2`) */
+static int params_then_clause(P *p)
+{
+	if (!p->tmpl || kind(p, 0) != T_PARAM) return 0;
+	int j = 1;
+	while (kind(p, j) == T_PARAM && !line_start(p, j)) j++;
+	if (line_start(p, j)) return 0;
+	int w = kw(p, j);
+	return w == K_where || w == K_and || w == K_or || w == K_on || w == K_having || w == K_from || w == K_union || w == K_except
+	    || w == K_intersect || w == K_order || w == K_group || w == K_join || w == K_inner || w == K_left || w == K_right
+	    || w == K_full || w == K_cross || w == K_outer;
+}
 static void fragment(P *p)
 {
 	size_t n = open_(p, N_FRAGMENT);
+	while (!p->err && kind(p, 0) == T_PARAM && !line_start(p, 1)) leaf(p, N_TPARAM, R_NONE);
 	while (!p->err && !at_end(p) && clause_ahead(p)) {
 		int w = kw(p, 0);
 		if (join_ahead(p)) join_(p);
@@ -2652,9 +2738,10 @@ static void statement(P *p)
 }
 static void statement_(P *p)
 {
-	if (++p->depth > MAXDEPTH) { fail(p); p->depth--; return; }
+	if (++p->depth > p->m->maxdepth) { deep_fail(p); return; }
 	int k = kind(p, 0), w = kw(p, 0);
 	if (k == T_SEMI) { leaf(p, N_EMPTY, R_NONE); p->depth--; return; }
+	if (params_then_clause(p)) { fragment(p); p->depth--; return; }
 	/* a template parameter alone on its line (it may expand to a clause or a statement) */
 	if (k == T_PARAM && (line_start(p, 1) || at_end(p) || kind(p, 1) == T_PARAM)) {
 		size_t n = open_(p, N_TPARAM);
@@ -2789,6 +2876,7 @@ static void statement_(P *p)
 		break;
 	default:
 		if (k == T_LP && query_ahead(p, 0)) { size_t n = open_(p, N_QUERY_STMT); query(p); close_(p, n); break; }
+		if (generic_word(p, 0)) { generic(p); break; }
 		if (p->tmpl && clause_ahead(p)) { fragment(p); break; }
 		fail(p);
 	}
@@ -2831,10 +2919,11 @@ static void list(P *p, int stop1, int stop2)
 		if ((stop1 && w == stop1) || (stop2 && w == stop2) || (stop2 == K_else && (w == K_elseif || (PG(p) && w == K_elsif)))
 		    || (stop2 == K_when && w == K_else)) break;
 		if (!stop1 && w == K_end) break;   /* an END the caller does not expect: the caller fails */
+		if (p->m->cancel && (++p->m->polls & 63) == 0 && p->m->cancel(p->m->cancel_ctx)) { p->m->canceled = 1, p->m->oom = 1; break; }
 		size_t mark = p->m->nn, before = sig(p, 0), fmark = p->m->nf, nested_at = SIZE_MAX;
 		int depth = p->depth;
 		if (p->memo && p->memo[before].err_at) {   /* failed before: the same again */
-			p->err = 1, p->err_at = p->memo[before].err_at - 1, nested_at = p->memo[before].nested_at;
+			p->err = 1, p->err_at = p->memo[before].err_at - 1, nested_at = p->memo[before].nested_at, p->deep = p->memo[before].deep;
 		} else {
 			statement(p);
 			if (p->err && !p->m->oom && before < p->m->nt) {
@@ -2843,7 +2932,7 @@ static void list(P *p, int stop1, int stop2)
 					p->memo = m->al.realloc(m->al.ctx, NULL, m->nt * sizeof *p->memo);
 					if (p->memo) memset(p->memo, 0, m->nt * sizeof *p->memo);
 				}
-				if (p->memo) p->memo[before] = (Memo){ p->err_at + 1, m->nf > fmark ? m->f[fmark].at : SIZE_MAX };
+				if (p->memo) p->memo[before] = (Memo){ p->err_at + 1, m->nf > fmark ? m->f[fmark].at : SIZE_MAX, p->deep };
 			}
 		}
 		if (p->err || sig(p, 0) == before) {
@@ -2871,8 +2960,11 @@ static void list(P *p, int stop1, int stop2)
 			while (sig(p, 0) <= failed_at && !at_end(p)) bump(p, R_NONE);   /* always past where it failed */
 			close_(p, e);
 			m->n[e].flags |= NF_ERROR;
-			bm_finding_fix(m, at, BM_PARSE, "the statement does not parse from here, so it is kept as written",
+			if (p->deep) bm_finding_fix(m, at, BM_DEPTH, "the statement is nested deeper than the nesting limit (400 levels unless BmOptions.max_nesting says otherwise), so it is kept as written",
+				               "split it: put the inner part in a temporary table or a variable", -1, -1);
+			else bm_finding_fix(m, at, BM_PARSE, "the statement does not parse from here, so it is kept as written",
 				               "check the syntax here: a misspelled keyword, a missing comma or bracket", -1, -1);
+			p->deep = 0;
 		}
 		prev_mark = mark, prev_before = before, prev_fmark = fmark;
 	}
@@ -2881,7 +2973,7 @@ static void list(P *p, int stop1, int stop2)
 int bm_parse(Bm *m)
 {
 	P p = { m, 0, 0, 0, 0, 0, (m->opts & BM_OPT_TEMPLATE) != 0, m->opts & BM_OPT_DIALECT, NULL, 0,
-	        (m->opts & BM_OPT_TEMPLATE) && (m->opts & BM_OPT_DIALECT) == BM_OPT_PG, NULL, 0, 0 };
+	        (m->opts & BM_OPT_TEMPLATE) && (m->opts & BM_OPT_DIALECT) == BM_OPT_PG, NULL, 0, 0, 0 };
 	m->nn = 0;
 	size_t f = open_(&p, N_FILE);
 	while (sig(&p, 0) < m->nt && !m->oom) {

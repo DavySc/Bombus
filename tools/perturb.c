@@ -25,13 +25,21 @@ static char *slurp(const char *path, size_t *n)
 {
 	FILE *f = fopen(path, "rb");
 	if (!f) return NULL;
-	fseek(f, 0, SEEK_END);
-	long len = ftell(f);
-	fseek(f, 0, SEEK_SET);
-	char *b = malloc((size_t)len + 1);
-	if (!b) { fclose(f); return NULL; }
-	*n = fread(b, 1, (size_t)len, f);
+	size_t cap = 1 << 16, len = 0;   /* a read loop: ftell is no size for a pipe or a directory */
+	char *b = malloc(cap + 1);
+	while (b) {
+		size_t k = fread(b + len, 1, cap - len, f);
+		len += k;
+		if (len < cap) break;
+		char *nb = realloc(b, (cap *= 2) + 1);
+		if (!nb) { free(b); b = NULL; }
+		else b = nb;
+	}
+	if (b && ferror(f)) { free(b); b = NULL; }
 	fclose(f);
+	if (!b) return NULL;
+	b[len] = 0;
+	*n = len;
 	return b;
 }
 
@@ -64,7 +72,7 @@ static char *format(const char *s, size_t n, unsigned opts, size_t *on)
 	char *o;
 	BmFinding *f;
 	size_t nf;
-	if (bm_format(s, n, NULL, opts, &o, on, &f, &nf) < 0) { fprintf(stderr, "out of memory\n"); exit(2); }
+	if (bm_format(s, n, OPT(opts), &o, on, &f, &nf) < 0) { fprintf(stderr, "out of memory\n"); exit(2); }
 	int kept = 0;
 	for (size_t i = 0; i < nf; i++) kept |= f[i].rule == BM_FORMAT;
 	bm_free_findings(NULL, f);
@@ -147,14 +155,7 @@ static void close_layout(L *l)
 enum { P_GAP = 1, P_INDENT = 2, P_TRAIL = 4, P_BLANK = 8, P_CASE = 16, P_EOL = 32 };
 
 /* the output column after writing s[0, n) at column cur */
-static int32_t advance(int32_t cur, const char *s, size_t n)
-{
-	for (size_t i = 0; i < n; i++) {
-		if (s[i] == '\n') cur = 0;
-		else if (((unsigned char)s[i] & 0xC0) != 0x80) cur++;
-	}
-	return cur;
-}
+static int32_t advance(int32_t cur, const char *s, size_t n) { return (int32_t)bm_col_after(s, n, (uint32_t)cur, 4); }
 
 /* the token a line starting with t continues, as the printer reads it: on the
    line of the code before t, the one with the largest column not past t's, or
@@ -293,7 +294,7 @@ static int break_site(const L *l, const char *s, size_t n, unsigned opts, Buf *o
 	BmFinding *f;
 	size_t nf;
 	BmCheckStats st;
-	if (bm_check(o->b, o->n, NULL, opts, &f, &nf, &st) < 0) exit(2);
+	if (bm_check(o->b, o->n, OPT(opts), &f, &nf, &st) < 0) exit(2);
 	int ok = 0;
 	for (size_t i = 0; i < nf; i++)
 		for (size_t j = 0; j < sizeof join_msgs / sizeof *join_msgs; j++)
@@ -326,7 +327,7 @@ static long line_col(const char *s, size_t base, size_t at)
 {
 	size_t k = at;
 	while (k > base && (s[k - 1] == ' ' || s[k - 1] == '\t')) k--;
-	return k == base || s[k - 1] == '\n' ? (long)(at - k) : -1;
+	return k == base || s[k - 1] == '\n' ? (long)bm_col_after(s + k, at - k, 0, 4) : -1;
 }
 /* the kept range in[is, ie) is o[os, oe) with only the whitespace that starts
    its lines changed: every line moved by the same amount d (none before
@@ -341,11 +342,12 @@ static int moved_whole(const char *in, size_t is, size_t ie, const char *o, size
 			size_t ki = 0, kj = 0;
 			while (i + ki < ie && (in[i + ki] == ' ' || in[i + ki] == '\t')) ki++;
 			while (j + kj < oe && (o[j + kj] == ' ' || o[j + kj] == '\t')) kj++;
+			long wi = (long)bm_col_after(in + i, ki, 0, 4), wj = (long)bm_col_after(o + j, kj, 0, 4);   /* columns: a tab is not one */
 			int blank = i + ki == ie || in[i + ki] == '\r' || in[i + ki] == '\n';   /* whitespace only: as written */
 			if (blank && (ki != kj || memcmp(in + i, o + j, ki))) return 0;
-			if (!have && !blank && kj > 0) d = (long)kj - (long)ki, have = 1;
-			long want = have ? ((long)ki + d < 0 ? 0 : (long)ki + d) : 0;
-			if ((ki != kj || memcmp(in + i, o + j, ki)) && (long)kj != want) return 0;
+			if (!have && !blank && wj > 0) d = wj - wi, have = 1;
+			long want = have ? (wi + d < 0 ? 0 : wi + d) : 0;
+			if ((ki != kj || memcmp(in + i, o + j, ki)) && wj != want) return 0;
 			i += ki, j += kj;
 			if (i == ie || j == oe) break;
 		}
