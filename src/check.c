@@ -262,23 +262,34 @@ static size_t next_code(const Bm *m, size_t t)
 	for (t++; t < m->nt && is_comment_kind(m->t[t].kind); t++) ;
 	return t;
 }
-/* the arguments of the call whose ( is at t: how many (0: none, -1: unclosed) */
-static int arguments(const Bm *m, size_t t)
+/* the arguments of every call whose ( is at t: how many (0: none, -1: unclosed), all in one pass over the
+   brackets (a scan per call is quadratic on a text of unclosed calls). NULL when out of memory */
+static int *argument_counts(Bm *m)
 {
-	int depth = 0, count = 0;
-	for (size_t u = t; u < m->nt; u++) {
+	size_t nt = m->nt;
+	int *ac = m->al.realloc(m->al.ctx, NULL, 2 * (nt + 1) * sizeof *ac);
+	size_t *stack = m->al.realloc(m->al.ctx, NULL, (nt + 1) * sizeof *stack), sp = 0;
+	if (!ac || !stack) { m->al.realloc(m->al.ctx, ac, 0); m->al.realloc(m->al.ctx, stack, 0); m->oom = 1; return NULL; }
+	int *cnt = ac + nt + 1;   /* the commas so far, per open ( */
+	for (size_t u = 0; u < nt; u++) {
 		int k = m->t[u].kind;
-		if (k == T_LP) { if (depth++ == 0 && next_code(m, u) < m->nt && m->t[next_code(m, u)].kind != T_RP) count = 1; }
-		else if (k == T_RP) { if (--depth == 0) return count; }
-		else if (k == T_COMMA && depth == 1) count++;
+		ac[u] = -1;
+		if (k == T_LP) {
+			size_t nx = next_code(m, u);
+			cnt[u] = nx < nt && m->t[nx].kind != T_RP;
+			stack[sp++] = u;
+		} else if (k == T_RP && sp) { size_t o = stack[--sp]; ac[o] = cnt[o]; }
+		else if (k == T_COMMA && sp) cnt[stack[sp - 1]]++;
 	}
-	return -1;
+	m->al.realloc(m->al.ctx, stack, 0);
+	return ac;
 }
 
 static void versions(C *c)
 {
 	Bm *m = c->m;
 	int oldest = bm_sql_server_oldest(today());
+	int *ac = NULL;   /* argument counts of the calls, built when the first substring( needs them */
 	/* every token, also in text kept as written: this is about the tokens, not the layout */
 	for (size_t i = 0; i < m->nt; i++) {
 		const Tok *t = &m->t[i];
@@ -291,7 +302,7 @@ static void versions(C *c)
 			if (after_dot || before_dot) continue;
 			if (call && (t->role == R_FUNCTION || t->role == R_NONE)) {
 				f = lookup(m, i, functions_new, sizeof functions_new / sizeof *functions_new);
-				if (!f && word_eq(m, i, "substring") && arguments(m, nx) == 2) f = &substring_two;
+				if (!f && word_eq(m, i, "substring") && (ac || (ac = argument_counts(m))) && ac[nx] == 2) f = &substring_two;
 			} else if (t->role == R_TYPE) f = lookup(m, i, types_new, sizeof types_new / sizeof *types_new);
 			else if (word_eq(m, i, "current_date")) f = &current_date;
 			else if (t->kw == K_is) {   /* is [not] distinct from */
@@ -305,6 +316,7 @@ static void versions(C *c)
 		}
 		if (f && f->version > oldest) find_fix(c, i, BM_VERSION, f->msg, f->fix);
 	}
+	m->al.realloc(m->al.ctx, ac, 0);
 }
 
 /* ---- lint ---- */
@@ -396,14 +408,17 @@ static void indentation(C *c)
 {
 	Bm *m = c->m;
 	relations(c);
+	size_t run_end = 0;   /* the first token after the comment run seen last */
 	for (size_t t = 0; t < m->nt; t++) {
 		if (!(c->tf[t] & TF_FIRST) || !placed(c, t)) continue;
 		if (m->t[t].kind == T_PARAM) { c->st->param_lines++; continue; }
 		int32_t col = (int32_t)c->col[t];
 		if (is_comment_kind(m->t[t].kind)) {
 			size_t nx = t + 1;
-			while (nx < m->nt && is_comment_kind(m->t[nx].kind)) nx++;
-			if (nx >= m->nt || !placed(c, nx) || c->mode[t] != MODE_CHECK || !(c->tf[nx] & TF_FIRST)) { c->st->unchecked_lines++; continue; }
+			if (nx < run_end) nx = run_end;
+			else { while (nx < m->nt && is_comment_kind(m->t[nx].kind)) nx++; run_end = nx; }
+			/* a template-parameter line stays where it was written (it is not placed), so does a comment before it */
+			if (nx >= m->nt || !placed(c, nx) || c->mode[t] != MODE_CHECK || !(c->tf[nx] & TF_FIRST) || m->t[nx].kind == T_PARAM) { c->st->unchecked_lines++; continue; }
 			int32_t w = c->want[nx] >= 0 ? c->want[nx] : (int32_t)c->col[nx];
 			int closer = (c->tf[nx] & TF_CLOSER) || m->t[nx].kind == T_RP || tkw(c, nx) == K_else || tkw(c, nx) == K_end;
 			c->st->checked_lines++;

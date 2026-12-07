@@ -27,6 +27,7 @@ typedef struct {
 	const Facts *f;
 	uint8_t *pl;              /* per input line: holds a template parameter */
 	uint8_t *op;              /* per token: an and/or the condition rule starts a line with */
+	uint32_t *cn, *cm;        /* prefix counts, index k+1: tokens <= k with a break before them / spanning lines */
 	BmVerdict v;
 	void *ctx;
 } B;
@@ -61,15 +62,13 @@ static void verdict(B *b, size_t t, int act, const char *why) { b->v(b->ctx, t, 
    gap after a up to z, or inside a token between them that spans lines */
 static int break_after(const B *b, size_t a, size_t z)
 {
-	for (size_t k = a + 1; k <= z; k++) if (b->l->nl[k]) return 1;
-	for (size_t k = a + 1; k < z; k++) if (b->f->tf[k] & TF_MULTI) return 1;
-	return 0;
+	if (b->cn[z + 1] - b->cn[a + 1]) return 1;                 /* nl[k], k in (a, z] */
+	return z > a + 1 && b->cm[z] - b->cm[a + 1];                /* MULTI[k], k in (a, z) */
 }
 /* a line break from the start of token a to the end of token z (a <= z) */
 static int break_within(const B *b, size_t a, size_t z)
 {
-	for (size_t k = a; k <= z; k++) if ((k > a && b->l->nl[k]) || (b->f->tf[k] & TF_MULTI)) return 1;
-	return 0;
+	return b->cn[z + 1] - b->cn[a + 1] || b->cm[z + 1] - b->cm[a];   /* nl[k], k in (a, z]; MULTI[k], k in [a, z] */
 }
 /* t comes after a line break: one lies between the token before it (comments
    skipped) and t */
@@ -239,6 +238,7 @@ static void uncalled_breaks(B *b)
 		int tw = tkw(m, t), pw = tkw(m, p);
 		if (m->t[t].kind == T_COMMA) { verdict(b, t, V_MOVE, "a comma starting a line: at the end of the item before"); continue; }
 		if (m->t[t].kind == T_SEMI) {
+			if (m->t[p].kind == T_GO) continue;   /* `go;` is not GO alone on its line: the ; stays below it */
 			int nw = tkw(m, next_sig(m, t + 1));   /* `;with`, `;throw`: the ; may stand before its statement */
 			if (!bm_glued_semi(m, brk, t + 1) && nw != K_with && nw != K_throw) verdict(b, t, V_MOVE, "a ; starting a line: at the end of its statement");
 			continue;
@@ -272,18 +272,24 @@ static void uncalled_breaks(B *b)
 static void cond_breaks(B *b, size_t i)
 {
 	Bm *m = b->m;
-	int k = m->n[i].kind;
-	if (k != N_AND && k != N_OR) return;
-	int nth = 0;
-	CHILDREN(ch, i) {
-		if (nth++) {
-			size_t s = first_sig(m, ch), op = prev_sig(m, s);
-			if (op != SIZE_MAX && (tkw(m, op) == K_and || tkw(m, op) == K_or)) {
-				b->op[op] = 1;
-				need_line(b, op, "and/or of a where/on in a query over more lines: starts a line");
-			}
+	/* the chain is left-deep: walk down its spine instead of recursing (200k terms must not exhaust the stack) */
+	for (;;) {
+		int k = m->n[i].kind;
+		if (k != N_AND && k != N_OR) return;
+		int nth = 0;
+		size_t spine = SIZE_MAX;
+		CHILDREN(ch, i) {
+			if (nth++) {
+				size_t s = first_sig(m, ch), op = prev_sig(m, s);
+				if (op != SIZE_MAX && (tkw(m, op) == K_and || tkw(m, op) == K_or)) {
+					b->op[op] = 1;
+					need_line(b, op, "and/or of a where/on in a query over more lines: starts a line");
+				}
+				cond_breaks(b, ch);
+			} else spine = ch;
 		}
-		cond_breaks(b, ch);
+		if (spine == SIZE_MAX) return;
+		i = spine;
 	}
 }
 /* the query a where/having/on belongs to spans lines: its select, update or delete */
@@ -311,11 +317,15 @@ static void join_ons(B *b, size_t i)
 void bm_break_rules(Bm *m, const Layout *l, BmVerdict v, void *ctx)
 {
 	const Facts *f = l->f;
-	B b = { m, l, f, NULL, NULL, v, ctx };
+	B b = { m, l, f, NULL, NULL, NULL, NULL, v, ctx };
 	size_t lines = m->nt ? f->line[m->nt - 1] + 1 : 1;
 	b.pl = m->al.realloc(m->al.ctx, NULL, lines);
 	b.op = m->al.realloc(m->al.ctx, NULL, m->nt + 1);
-	if (!b.pl || !b.op) { m->oom = 1; m->al.realloc(m->al.ctx, b.pl, 0); m->al.realloc(m->al.ctx, b.op, 0); return; }
+	b.cn = m->al.realloc(m->al.ctx, NULL, (m->nt + 2) * sizeof *b.cn);
+	b.cm = m->al.realloc(m->al.ctx, NULL, (m->nt + 2) * sizeof *b.cm);
+	if (!b.pl || !b.op || !b.cn || !b.cm) { m->oom = 1; m->al.realloc(m->al.ctx, b.pl, 0); m->al.realloc(m->al.ctx, b.op, 0); m->al.realloc(m->al.ctx, b.cn, 0); m->al.realloc(m->al.ctx, b.cm, 0); return; }
+	b.cn[0] = b.cm[0] = 0;
+	for (size_t t = 0; t < m->nt; t++) b.cn[t + 1] = b.cn[t] + (l->nl[t] != 0), b.cm[t + 1] = b.cm[t] + ((f->tf[t] & TF_MULTI) != 0);
 	memset(b.pl, 0, lines);
 	memset(b.op, 0, m->nt + 1);
 	for (size_t t = 0; t < m->nt; t++) if (m->t[t].kind == T_PARAM) b.pl[f->line[t]] = 1;
@@ -449,4 +459,6 @@ void bm_break_rules(Bm *m, const Layout *l, BmVerdict v, void *ctx)
 	uncalled_breaks(&b);
 	m->al.realloc(m->al.ctx, b.pl, 0);
 	m->al.realloc(m->al.ctx, b.op, 0);
+	m->al.realloc(m->al.ctx, b.cn, 0);
+	m->al.realloc(m->al.ctx, b.cm, 0);
 }

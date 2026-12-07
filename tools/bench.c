@@ -168,6 +168,41 @@ static void sh_ctes(Buf *o, int n)
 	for (int i = 0; i < n; i++) putf(o, i ? ",c%d as (select %d as v from t)\n" : "with c%d as (select %d as v from t)\n", i, i);
 	put(o, "select * from c0\n");
 }
+static void sh_from_commas(Buf *o, int n)   /* a leading-comma table list */
+{
+	put(o, "select 1\nfrom t0\n");
+	for (int i = 1; i < n; i++) putf(o, ",t%d\n", i, 0);
+}
+/* shapes the audit of the public repo found quadratic */
+static void sh_plus_chain(Buf *o, int n)   /* 1+1+1+... on one line */
+{
+	put(o, "select 1");
+	for (int i = 0; i < n; i++) put(o, "+1");
+	put(o, "\n");
+}
+static void sh_union_line(Buf *o, int n)   /* a union chain on one line */
+{
+	put(o, "select 1");
+	for (int i = 0; i < n; i++) put(o, " union all select 1");
+	put(o, "\n");
+}
+static void sh_comment_run(Buf *o, int n)   /* a long run of comment lines */
+{
+	put(o, "select a\n");
+	for (int i = 0; i < n; i++) put(o, "-- note\n");
+	put(o, "from t\n");
+}
+static void sh_substring_open(Buf *o, int n)   /* calls that never close */
+{
+	put(o, "select ");
+	for (int i = 0; i < n; i++) put(o, "substring(");
+	put(o, "\n");
+}
+static void sh_kept_line(Buf *o, int n)   /* many statements kept as written on one line */
+{
+	for (int i = 0; i < n; i++) put(o, "select 1; select from; ");
+	put(o, "\n");
+}
 static void sh_nested_subquery(Buf *o, int n)   /* depth */
 {
 	put(o, "select ");
@@ -216,13 +251,19 @@ typedef struct { const char *name; void (*gen)(Buf *, int); int depth; int known
 static const Shape shapes[] = {
 	{ "select_line", sh_select_line, 0, 0, 0 },
 	{ "select_vertical", sh_select_vertical, 0, 0, 0 },
-	{ "where_and", sh_where_and, 0, 1, 0 },
+	{ "where_and", sh_where_and, 0, 0, 0 },
 	{ "case_whens", sh_case_whens, 0, 0, 0 },
 	{ "insert_list", sh_insert_list, 0, 0, 0 },
 	{ "join_chain", sh_join_chain, 0, 0, 0 },
 	{ "many_statements", sh_many_statements, 0, 0, 0 },
-	{ "ctes", sh_ctes, 0, 1, 0 },
+	{ "ctes", sh_ctes, 0, 0, 0 },
+	{ "from_commas", sh_from_commas, 0, 0, 0 },
 	{ "comments", sh_comments, 0, 0, 0 },
+	{ "plus_chain", sh_plus_chain, 0, 0, 0 },
+	{ "union_line", sh_union_line, 0, 0, 0 },
+	{ "comment_run", sh_comment_run, 0, 0, 0 },
+	{ "substring_open", sh_substring_open, 0, 0, 1 },
+	{ "kept_line", sh_kept_line, 0, 0, 1 },
 	{ "procedure", sh_procedure, 0, 0, 0 },
 	{ "nested_subquery", sh_nested_subquery, 1, 0, 0 },   /* depth shapes: n is a depth, kept small */
 	{ "nested_brackets", sh_nested_brackets, 1, 0, 0 },
@@ -271,6 +312,13 @@ static int scale(unsigned opts)
 		}
 		if (cmp_us(opts, s, n * 4, &t4, &kept) < 0) return 2;
 		double ratio = t4 / (t1 > 1 ? t1 : 1);
+		if (ratio > 7.0) {   /* once more, keeping the better time of each: a busy machine is not a quadratic */
+			double u1 = 0, u4 = 0;
+			if (cmp_us(opts, s, n, &u1, &kept) < 0 || cmp_us(opts, s, n * 4, &u4, &kept) < 0) return 2;
+			if (u1 < t1) t1 = u1;
+			if (u4 < t4) t4 = u4;
+			ratio = t4 / (t1 > 1 ? t1 : 1);
+		}
 		int over = ratio > 7.0;
 		printf("%-18s %8d %10.1f %10.1f %7.1f%s%s%s\n", s->name, n, t1 / 1000, t4 / 1000, ratio,
 		       over ? (s->known ? "  KNOWN" : "  FAIL") : "", !over && s->known ? "  (known, now linear: remove the flag)" : "",

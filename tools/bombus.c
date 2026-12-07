@@ -110,7 +110,7 @@ static int write_file(const char *path, const char *s, size_t n)
 	char *tmp = malloc(pl + 16);
 	if (!tmp) return -1;
 	memcpy(tmp, path, pl);
-	memcpy(tmp + pl, ".bombus-tmp", 13);
+	memcpy(tmp + pl, ".bombus-tmp", sizeof ".bombus-tmp");
 	FILE *w = fopen(tmp, "wb");
 	if (!w) { free(tmp); return -1; }
 	int ok = fwrite(s, 1, n, w) == n;
@@ -300,7 +300,7 @@ int main(int argc, char **argv)
 		if (!r.check) {
 			if (in_place) {
 				if ((out.n != n || memcmp(out.b, src, n)) && write_file(path, out.b, out.n)) { perror(path); status = 2; }
-			} else fwrite(out.b, 1, out.n, stdout);
+			} else if (out.n && fwrite(out.b, 1, out.n, stdout) != out.n) { fprintf(stderr, "bombus: cannot write the result\n"); status = 2; }
 		}
 		free(out.b);
 		free(src);

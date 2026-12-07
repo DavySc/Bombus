@@ -28,7 +28,7 @@ KNOWN = {('update.out.sql', 21, 'parse'), ('update.in.sql', 21, 'parse')}
 ANCHORED = {('cte.in.sql', 11), ('cte.in.sql', 12)}
 
 def findings(exe, paths):
-    run = subprocess.run([exe, '--check'], input='\n'.join(paths) + '\n', capture_output=True, text=True)
+    run = subprocess.run([exe, '-t', '--check'], input='\n'.join(paths) + '\n', capture_output=True, text=True)
     if run.returncode != 0 or ('files %d,' % len(paths)) not in run.stderr:
         sys.exit('golden check: bmparse failed (exit %d): %s' % (run.returncode, run.stderr[-300:]))
     res = {}
@@ -76,7 +76,7 @@ def main():
     for pin, pout in zip(ins, outs):
         want = open(pout, encoding='utf-8', newline='').read().replace('\r\n', '\n')
         for src in (pin, pout):
-            run = subprocess.run([exe, '--format', src], capture_output=True)
+            run = subprocess.run([exe, '-t', '--format', src], capture_output=True)
             got = run.stdout.decode('utf-8').replace('\r\n', '\n')
             if run.returncode != 0 or ': format: ' in run.stderr.decode('utf-8', 'replace'):
                 print('golden format: not formatted:', src, run.stderr.decode('utf-8', 'replace')[-300:]); bad += 1

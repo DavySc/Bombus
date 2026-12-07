@@ -22,21 +22,23 @@ echo built build/bombus.exe build/bmparse.exe build/test.exe build/perturb.exe b
 build/test.exe
 if [ -d spec/golden ]; then
 # the golden files parse; the only failure is the doc's own syntax error (update, line 21)
-golden=$(ls spec/golden/*/*.sql | build/bmparse.exe --errors 2>&1 >/dev/null | tail -1)
+golden=$(ls spec/golden/*/*.sql | build/bmparse.exe -t --errors 2>&1 >/dev/null | tail -1)
 case "$golden" in
 	*"failed 2 ("*) echo "golden files: $golden" ;;
 	*) echo "golden files: unexpected: $golden"; exit 1 ;;
 esac
 # the checker against the golden files: .out clean, every changed hunk of .in reported
-if command -v python >/dev/null 2>&1; then python -I tests/golden.py build/bmparse.exe spec/golden; else echo "golden check: skipped (no python)"; fi
+PY=
+for c in python3 python; do if "$c" -c 1 >/dev/null 2>&1; then PY=$c; break; fi; done
+if [ -n "$PY" ]; then "$PY" -I tests/golden.py build/bmparse.exe spec/golden; else echo "golden check: SKIPPED (no python)"; [ "${REQUIRE_GOLDEN:-0}" = 1 ] && exit 1; fi
 # the normal-form test on the golden files: fmt(p(O)) = O for perturbations p
-perturb=$(ls spec/golden/*/*.sql | build/perturb.exe -n 50 -s 1 2>&1 | grep '^files')
+perturb=$(ls spec/golden/*/*.sql | build/perturb.exe -t -n 50 -s 1 2>&1 | grep '^files')
 case "$perturb" in
 	*"failed 0") echo "golden perturbation: $perturb" ;;
 	*) echo "golden perturbation: $perturb"; exit 1 ;;
 esac
 # per-statement fallback: a forced failure keeps one statement, the rest is formatted
-keep=$(ls spec/golden/*/*.sql | build/perturb.exe -k -n 10 -s 1 2>&1 | grep '^files')
+keep=$(ls spec/golden/*/*.sql | build/perturb.exe -t -k -n 10 -s 1 2>&1 | grep '^files')
 case "$keep" in
 	*"more 0, the whole text 0;"*"bad 0") echo "golden fallback: $keep" ;;
 	*) echo "golden fallback: $keep"; exit 1 ;;
@@ -47,7 +49,9 @@ case "$fuzz" in
 	*"problems 0;"*) echo "golden fuzz: $fuzz" ;;
 	*) echo "golden fuzz: $fuzz"; exit 1 ;;
 esac
-else echo "golden checks: skipped (no spec/golden)"
+else
+	echo "golden checks: SKIPPED (no spec/golden): the golden, perturbation, fallback and fuzz gates did not run"
+	[ "${REQUIRE_GOLDEN:-0}" = 1 ] && { echo "REQUIRE_GOLDEN=1: the corpus is missing"; exit 1; }
 fi
 # the speed gate: no synthetic shape may grow worse than linear (shapes known to are listed, not failed)
 scale=$(build/bench.exe --scale | tail -1)
@@ -56,4 +60,9 @@ case "$scale" in
 	*) build/bench.exe --scale; exit 1 ;;
 esac
 # the VS Code extension against a stub of the vscode API, running build/bombus.exe
-if command -v node >/dev/null 2>&1; then node editors/vscode/test.js "$PWD/build/bombus.exe" | tail -1; else echo "extension test: skipped (no node)"; fi
+if command -v node >/dev/null 2>&1; then ext=$(node editors/vscode/test.js "$PWD/build/bombus.exe") || { echo "$ext"; echo "extension test: FAILED"; exit 1; }; echo "$ext" | tail -1; else echo "extension test: skipped (no node)"; fi
+# the WebAssembly build (zig cc: it carries the WASI libc) against the command, for editors in a browser
+if command -v zig >/dev/null 2>&1; then
+	zig cc -target wasm32-wasi -mexec-model=reactor -std=c17 -Wall -Wextra -Werror -O2 -s -Iinclude -Isrc -o build/bombus.wasm tools/wasm.c $SRC
+	if command -v node >/dev/null 2>&1; then web=$(node editors/web/test.mjs build/bombus.wasm build/bombus.exe) || { echo "$web"; echo "web test: FAILED"; exit 1; }; echo "$web" | tail -1; else echo "web test: skipped (no node)"; fi
+else echo "web build: skipped (no zig)"; fi

@@ -194,7 +194,7 @@ int main(int argc, char **argv)
 		/* from outside: the result formats to itself */
 		if (bm_format(o, on, NULL, opts, &o2, &on2, &fs, &nf) < 0) { printf("iteration %ld: format out of memory\n", it); bad++; }
 		else {
-			if (on2 != on || memcmp(o, o2, on)) {
+			if (on2 != on || (on && memcmp(o, o2, on))) {
 				bad++;
 				printf("iteration %ld (file %zu%s): fmt(fmt(x)) != fmt(x)%s\n", it, f, (opts & BM_OPT_TEMPLATE) ? ", template" : "", nformat ? " (statements kept)" : "");
 			}

@@ -77,16 +77,16 @@ static size_t go_end(const char *s, size_t len, size_t a, size_t e)
 /* one name piece at i (word, [name], "name", @var, #temp, $word, or a parameter;
    PostgreSQL: word, "name" or, in a template, a parameter): its end and kind.
    pg: 0 T-SQL, 1 PostgreSQL in a template, 2 PostgreSQL ([X] is a subscript) */
-static size_t piece(const char *s, size_t len, size_t i, int *kind, int *open, int pg)
+static size_t piece(const char *s, size_t len, size_t i, int *kind, int *open, int pg, int tm)
 {
-	size_t p = pg == 2 ? 0 : param_at(s, len, i);
+	size_t p = tm && pg != 2 ? param_at(s, len, i) : 0;
 	if (p) { *kind = T_PARAM; return p; }
 	unsigned char c = (unsigned char)s[i];
 	if (c == '[' && !pg) { *kind = T_QNAME; return quoted(s, len, i + 1, ']', open); }
 	if (c == '"') { *kind = T_QNAME; return quoted(s, len, i + 1, '"', open); }
 	size_t j = i + 1;
 	if (c == '@' && !pg) {
-		if (j < len && param_at(s, len, j)) { *kind = T_PARAM; return param_at(s, len, j); }
+		if (tm && j < len && param_at(s, len, j)) { *kind = T_PARAM; return param_at(s, len, j); }
 		while (j < len && namech((unsigned char)s[j])) j++;
 		*kind = T_VAR;
 		return j;
@@ -113,12 +113,12 @@ static size_t pg_string_prefix(const char *s, size_t len, size_t i)
 	if (i + 2 < len && c == 'u' && s[i + 1] == '&' && s[i + 2] == '\'') return 2;
 	return 0;
 }
-static int starts_piece(const char *s, size_t len, size_t i, int pg)
+static int starts_piece(const char *s, size_t len, size_t i, int pg, int tm)
 {
 	if (i >= len) return 0;
 	unsigned char c = (unsigned char)s[i];
-	if (pg) return (pg == 1 && param_at(s, len, i)) || pg_namech(c);
-	return param_at(s, len, i) || c == '@' || c == '#' || c == '_' || c >= 0x80 || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+	if (pg) return (pg == 1 && tm && param_at(s, len, i)) || pg_namech(c);
+	return (tm && param_at(s, len, i)) || c == '@' || c == '#' || c == '_' || c >= 0x80 || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 	    || digit(c) || c == '$';
 }
 
@@ -223,7 +223,8 @@ static int lex(Bm *m, size_t i, size_t len, int *nul)
 {
 	const char *s = m->src;
 	int pg = (m->opts & BM_OPT_DIALECT) == BM_OPT_PG, inner = len < m->len;
-	int pieces = pg ? ((m->opts & BM_OPT_TEMPLATE) ? 1 : 2) : 0;   /* piece()'s mode */
+	int tmpl_on = (m->opts & BM_OPT_TEMPLATE) != 0;
+	int pieces = pg ? (tmpl_on ? 1 : 2) : 0;   /* piece()'s mode */
 	while (i < len) {
 		unsigned char c = (unsigned char)s[i];
 		size_t e = i + 1;
@@ -301,13 +302,13 @@ static int lex(Bm *m, size_t i, size_t len, int *nul)
 					for (e += 2; e < len && digit(s[e]); e++) ;
 			}
 			kind = T_NUMBER;
-		} else if (pg ? ((pieces == 1 && param_at(s, len, i)) || letter(c) || c == '"') : (starts_piece(s, len, i, 0) || c == '[' || c == '"')) {
-			e = piece(s, len, i, &kind, &open, pieces);
+		} else if (pg ? ((pieces == 1 && tmpl_on && param_at(s, len, i)) || letter(c) || c == '"') : (starts_piece(s, len, i, 0, tmpl_on) || c == '[' || c == '"')) {
+			e = piece(s, len, i, &kind, &open, pieces, tmpl_on);
 			/* glue name pieces around a template parameter */
 			int has = kind == T_PARAM;
-			while (!open && starts_piece(s, len, e, pieces)) {
+			while (!open && starts_piece(s, len, e, pieces, tmpl_on)) {
 				int k2, o2 = 0;
-				size_t e2 = piece(s, len, e, &k2, &o2, pieces);
+				size_t e2 = piece(s, len, e, &k2, &o2, pieces, tmpl_on);
 				if (!(has || k2 == T_PARAM) || o2) break;
 				e = e2, has = 1;
 			}

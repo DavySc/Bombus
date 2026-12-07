@@ -24,7 +24,9 @@ const vscode = {
 		onDidChangeTextDocument: () => ({ dispose() {} }), onDidCloseTextDocument: () => ({ dispose() {} }),
 		onDidChangeConfiguration: () => ({ dispose() {} }), textDocuments: [],
 	},
-	window: { showErrorMessage: m => messages.push(m), setStatusBarMessage: m => messages.push(m) },
+	StatusBarAlignment: { Left: 1, Right: 2 },
+	commands: { registerCommand: () => ({ dispose() {} }) },
+	window: { createStatusBarItem: () => ({ show() {}, hide() {}, dispose() {} }), onDidChangeActiveTextEditor: () => ({ dispose() {} }), activeTextEditor: undefined, showErrorMessage: m => messages.push(m), setStatusBarMessage: m => messages.push(m) },
 };
 const orig = Module._load;
 Module._load = function (req, ...rest) { return req === 'vscode' ? vscode : orig.call(this, req, ...rest); };
@@ -48,7 +50,8 @@ function apply(d, edits) {
 }
 
 const ext = require(EXT);
-ext.activate({ subscriptions: [] });
+const store = {};
+ext.activate({ subscriptions: [], workspaceState: { get: k => store[k], update: async (k, v) => { store[k] = v; } } });
 (async () => {
 	// the whole document, CRLF kept
 	let d = doc('SELECT a  FROM t\r\nSELECT  b FROM u\r\n');
@@ -72,13 +75,19 @@ ext.activate({ subscriptions: [] });
 	const ext2 = require(EXT);
 	d = doc("select '😀', a   from T\nselect 1 raiseerror('x')\n");
 	vscode.workspace.textDocuments = [d];
-	ext2.activate({ subscriptions: [] });
+	ext2.activate({ subscriptions: [], workspaceState: { get: k => store[k], update: async () => {} } });
 	await new Promise(r => setTimeout(r, 1500));
 	const list = sets.get('mem:1') || [];
 	const show = list.map(x => `${x.range.start.line}:${x.range.start.character} ${x.severity} ${x.code}`);
 	console.log(show.join('\n'));
 	assert(list.some(x => x.code === 'space' && x.range.start.line === 0 && x.range.start.character === 17 && x.severity === 2), 'space finding after the emoji');
 	assert(list.some(x => x.code === 'parse' && x.severity === 0), 'parse error');
+	// a program that stops with an error or an empty result (here node reading the text as a script) must not
+	// replace the document by nothing
+	messages.length = 0;
+	vscode.workspace.getConfiguration = () => ({ get: k => ({ path: process.execPath, template: false, diagnostics: true, lint: true })[k] });
+	assert.deepStrictEqual(await providers.doc.provideDocumentFormattingEdits(doc('select 1\nfrom t\n')), []);
+	assert(messages.length > 0, 'a message when the program fails');
 	// bombus missing: a message, no edit
 	messages.length = 0;
 	vscode.workspace.getConfiguration = () => ({ get: k => ({ path: 'no-such-bombus', template: false, diagnostics: true, lint: true })[k] });

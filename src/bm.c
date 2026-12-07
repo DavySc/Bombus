@@ -174,7 +174,7 @@ static const char *verify(Bm *m, Bm *v, const char *out, size_t outlen, size_t *
 	const char *fail = NULL;
 	int r = bm_print(v, &again, &again_n, &fail);
 	if (r < 0) { *oom = 1; return "out of memory"; }
-	int same = r == 0 && again_n == outlen && !memcmp(again, out, outlen);
+	int same = r == 0 && again_n == outlen && (outlen == 0 || !memcmp(again, out, outlen));
 	if (!same && r == 0) {
 		size_t b = 0;
 		while (b < again_n && b < outlen && again[b] == out[b]) b++;
@@ -450,6 +450,9 @@ int bm_edit(const char *src, size_t len, const char *out, size_t outlen, const B
 	init(&v, out, outlen, al, opts);
 	int r = len > UINT32_MAX - 1 || outlen > UINT32_MAX - 1 || bm_lex(&m) < 0 || m.oom || bm_lex(&v) < 0 || v.oom ? -1 : 0;
 	size_t ia = 0, ib = len, ja = 0, jb = outlen;
+	if (*a > len) *a = len;   /* a range past the text is the end of it; a backwards one is empty */
+	if (*z > len) *z = len;
+	if (*z < *a) *z = *a;
 	if (!r && m.nt == v.nt) {
 		/* tokens starting in [*a, *z): from the end of the token before
 		   the first of them to the end of the last, or to the end of the

@@ -31,6 +31,12 @@ static size_t first_sig(const Bm *m, size_t i)
 	while (t < m->n[i].z && is_comment_kind(m->t[t].kind)) t++;
 	return t;
 }
+/* the kind of the token before t that is not a comment, -1 at the start */
+static int tkind_before(const Bm *m, size_t t)
+{
+	while (t-- > 0) if (!is_comment_kind(m->t[t].kind)) return m->t[t].kind;
+	return -1;
+}
 int bm_is_stmt(int k)
 {
 	return (k >= N_QUERY_STMT && k <= N_ERROR && k != N_ROUTINE_PARAMS && k != N_ROUTINE_PARAM) || k == N_FRAGMENT || k == N_CLOSER;
@@ -264,7 +270,11 @@ static void relations(R *r)
 			break;
 		}
 		case N_FROM:
-			CHILDREN(ch, i) if (m->n[ch].kind == N_JOIN) set_node(r, ch, bk, a, 0, "a join under its from");
+			CHILDREN(ch, i) {
+				if (m->n[ch].kind == N_JOIN) set_node(r, ch, bk, a, 0, "a join under its from");
+				else if (ch != i + 1 && m->n[ch].z > m->n[ch].a && tkind_before(m, first_sig(m, ch)) == T_COMMA)
+					set_node(r, ch, REL_COL, first_sig(m, i + 1), 0, "a table after a comma: under the first table");
+			}
 			break;
 		case N_JOIN:
 			CHILDREN(ch, i) {
@@ -277,8 +287,7 @@ static void relations(R *r)
 			if (left >= n->end) break;
 			size_t op = next_sig(m, m->n[left].z);
 			if (op >= n->z) break;
-			uint32_t g = f->parent[i];
-			while (g != UINT32_MAX && (m->n[g].kind == N_AND || m->n[g].kind == N_OR || m->n[g].kind == N_NOT)) g = f->parent[g];
+			uint32_t g = f->cond_up[i];
 			if (g == UINT32_MAX) break;
 			int gk = m->n[g].kind;
 			size_t gt = first_sig(m, g);
@@ -366,6 +375,10 @@ static void relations(R *r)
 				CHILDREN(ch, cte) if (m->n[ch].kind == N_COLUMNS || m->n[ch].kind == N_SUBQUERY) set_node(r, ch, bk, a, 0, "a cte's ( under its with");
 				for (size_t t = m->n[cte].a; t < m->n[cte].z; t++) if (tkw(m, t) == K_as) { set(r, t, bk, a, 0, "a cte's as under its with"); break; }
 			}
+			/* the ctes after the first: under the first (a leading comma moves to the line before) */
+			if (cte < n->end && m->n[cte].kind == N_CTE)
+				CHILDREN(ch, i) if (ch != cte && m->n[ch].kind == N_CTE && tkind_before(m, first_sig(m, ch)) == T_COMMA)
+					set_node(r, ch, REL_COL, first_sig(m, cte), 0, "a cte after a comma: under the first");
 			uint32_t par = f->parent[i];
 			if (par != UINT32_MAX && n->end < m->n[par].end) set_node(r, n->end, bk, a, 0, "the query after its ctes under with");
 			break;
@@ -430,8 +443,10 @@ int bm_relations(Bm *m, const Facts *f, const uint8_t *brk, Rel *rel)
 	rel->anchor = m->al.realloc(m->al.ctx, NULL, (nt + 1) * sizeof *rel->anchor);
 	rel->delta = m->al.realloc(m->al.ctx, NULL, (nt + 1) * sizeof *rel->delta);
 	rel->why = m->al.realloc(m->al.ctx, NULL, (nt + 1) * sizeof *rel->why);
-	if (!rel->kind || !rel->anchor || !rel->delta || !rel->why) { m->oom = 1; return -1; }
+	rel->lfirst = m->al.realloc(m->al.ctx, NULL, (nt + 1) * sizeof *rel->lfirst);
+	if (!rel->kind || !rel->anchor || !rel->delta || !rel->why || !rel->lfirst) { m->oom = 1; bm_relations_free(m, rel); return -1; }
 	memset(rel->kind, REL_NONE, nt + 1);
+	for (size_t t = 0; t < nt; t++) rel->lfirst[t] = (uint32_t)(t == 0 || brk[t] ? t : rel->lfirst[t - 1]);
 	for (size_t t = 0; t <= nt; t++) rel->anchor[t] = 0, rel->delta[t] = 0, rel->why[t] = NULL;
 	R r = { m, f, brk, rel };
 	relations(&r);
@@ -444,6 +459,7 @@ void bm_relations_free(Bm *m, Rel *rel)
 	m->al.realloc(m->al.ctx, rel->anchor, 0);
 	m->al.realloc(m->al.ctx, rel->delta, 0);
 	m->al.realloc(m->al.ctx, (void *)rel->why, 0);
+	m->al.realloc(m->al.ctx, rel->lfirst, 0);
 	memset(rel, 0, sizeof *rel);
 }
 
@@ -456,7 +472,7 @@ int32_t bm_rel_col(const Bm *m, const Rel *rel, const uint8_t *brk, const int32_
 	case REL_ABS: return d;
 	case REL_COL: return col[a] + d;
 	case REL_ACOL: return (bm_glued_semi(m, brk, a) ? col[a - 1] : col[a]) + d;
-	case REL_LINE: return col[bm_line_first(brk, a)] + d;
+	case REL_LINE: return col[rel->lfirst[a]] + d;
 	case REL_RIGHT: return col[a] + (int32_t)(m->t[a].e - m->t[a].s) - (int32_t)(m->t[t].e - m->t[t].s) + d;
 	}
 	return -1;

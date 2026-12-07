@@ -19,6 +19,7 @@
    stays failed where a shallower parse might have read it (kept as written,
    with its finding), rather than the blocks around it being parsed again
    (exponential once more, past 400 unclosed blocks). */
+typedef struct Link { uint32_t z, end; uint16_t kind; } Link;   /* an operator of a chain: its node, built when the chain ends */
 typedef struct {
 	size_t err_at;     /* where it failed, +1 (0: not failed) */
 	size_t nested_at;  /* its first nested finding's offset, or SIZE_MAX */
@@ -38,6 +39,8 @@ typedef struct {
 	                      for END IF), 0 for a plain END; a statement starts with 0 */
 	int body;          /* PostgreSQL: inside a routine body (or a template: a piece of one),
 	                      where BEGIN opens a block, not a transaction */
+	struct Link *links;   /* the operators of the chains being parsed (chain_op), innermost last */
+	size_t nlinks, clinks;
 } P;
 #define PROCEDURAL(p) ((p)->dialect != 0)   /* Db2 or PostgreSQL: if .. then .. end if, loops, ; ends statements */
 #define DB2(p) ((p)->dialect == BM_OPT_DB2)
@@ -137,6 +140,7 @@ static void close_(P *p, size_t at)
 static size_t wrap(P *p, size_t mark, int k)
 {
 	Bm *m = p->m;
+	if (mark >= m->nn) { fail(p); return mark; }   /* no operand: primary() emitted no node */
 	if (!GROW(m, m->n, m->nn, m->cn)) { m->oom = 1; fail(p); return mark; }
 	memmove(&m->n[mark + 1], &m->n[mark], (m->nn - mark) * sizeof *m->n);
 	m->nn++;
@@ -144,6 +148,50 @@ static size_t wrap(P *p, size_t mark, int k)
 	Node *n = &m->n[mark];
 	n->a = m->n[mark + 1].a, n->z = n->a, n->end = 0, n->kind = (uint16_t)k, n->flags = 0;
 	return mark;
+}
+/* A left-leaning chain (a + b + c, a and b and c, q union r union s): wrapping the left operand once per
+   operator shifts every node after it each time (quadratic).  Instead chain_op notes each operator and
+   chain_close its end; chain_end inserts all the nodes at the operand's mark in one move.  The result
+   is the tree wrap() builds: the last operator outermost, the first innermost. */
+static int chain_op(P *p, size_t mark, int k)
+{
+	Bm *m = p->m;
+	if (mark >= m->nn) { fail(p); return 0; }   /* no operand: primary() emitted no node */
+	if (p->nlinks == p->clinks) {
+		size_t c = p->clinks ? p->clinks * 2 : 64;
+		Link *l = m->al.realloc(m->al.ctx, p->links, c * sizeof *l);
+		if (!l) { m->oom = 1; fail(p); return 0; }
+		p->links = l, p->clinks = c;
+	}
+	p->links[p->nlinks++] = (Link){ 0, 0, (uint16_t)k };
+	return 1;
+}
+/* the operand after the operator last noted is parsed */
+static void chain_close(P *p, size_t mark)
+{
+	Bm *m = p->m;
+	Link *l = &p->links[p->nlinks - 1];
+	uint32_t a = m->n[mark].a;
+	l->z = p->last > a ? (uint32_t)p->last : a;
+	l->end = (uint32_t)m->nn;
+}
+/* the chain that began with the operator at links[base] ends: its nodes go in before the operand at mark */
+static void chain_end(P *p, size_t mark, size_t base)
+{
+	Bm *m = p->m;
+	size_t k = p->nlinks - base;
+	if (!k) return;
+	if (m->oom || mark >= m->nn || !GROW(m, m->n, m->nn + k - 1, m->cn)) { m->oom = 1; fail(p); p->nlinks = base; return; }
+	memmove(&m->n[mark + k], &m->n[mark], (m->nn - mark) * sizeof *m->n);
+	for (size_t i = mark + k; i < m->nn + k; i++) m->n[i].end += (uint32_t)k;
+	uint32_t a = m->n[mark + k].a;
+	for (size_t j = 0; j < k; j++) {   /* operator j + 1 of k: j-th from the inside, so the (k - 1 - j)-th node from the mark */
+		const Link *l = &p->links[base + j];
+		Node *n = &m->n[mark + k - 1 - j];
+		n->a = a, n->z = l->z, n->end = l->end + (uint32_t)k, n->kind = l->kind, n->flags = 0;
+	}
+	m->nn += k;
+	p->nlinks = base;
 }
 static void leaf(P *p, int k, int role) { size_t n = open_(p, k); bump(p, role); close_(p, n); }
 
@@ -384,7 +432,7 @@ static void args_(P *p)
 	need_kind(p, T_LP);
 	if (op(p, 0, "*")) leaf(p, N_STAR, R_NONE);
 	else if (kind(p, 0) != T_RP) {
-		eat_kw(p, K_distinct) || eat_kw(p, K_all);
+		if (!eat_kw(p, K_distinct)) eat_kw(p, K_all);
 		if (word_is(p, 0, "leading") || word_is(p, 0, "trailing") || word_is(p, 0, "both")) bump(p, R_KEYWORD);   /* trim(leading ..) */
 		for (;;) {
 			if (PROCEDURAL(p) && name_kind(kind(p, 0)) && op(p, 1, "=>")) { bump(p, R_NAME); bump(p, R_NONE); }   /* name => value */
@@ -411,7 +459,7 @@ static void order_items(P *p)
 {
 	for (;;) {
 		expr(p);
-		eat_kw(p, K_asc) || eat_kw(p, K_desc);
+		if (!eat_kw(p, K_asc)) eat_kw(p, K_desc);
 		if (p->err || !eat_kind(p, T_COMMA)) break;
 	}
 }
@@ -697,26 +745,28 @@ static void unary(P *p)
 }
 static void mult(P *p)
 {
-	size_t mark = p->m->nn;
+	size_t mark = p->m->nn, base = p->nlinks;
 	unary(p);
 	while (!p->err && (op(p, 0, "*") || op(p, 0, "/") || op(p, 0, "%"))) {
-		size_t n = wrap(p, mark, N_BIN);
+		int ok = chain_op(p, mark, N_BIN);
 		bump(p, R_NONE);
 		unary(p);
-		close_(p, n);
+		if (ok) chain_close(p, mark);
 	}
+	chain_end(p, mark, base);
 }
 static void additive(P *p)
 {
-	size_t mark = p->m->nn;
+	size_t mark = p->m->nn, base = p->nlinks;
 	mult(p);
 	while (!p->err && (op(p, 0, "+") || op(p, 0, "-") || op(p, 0, "&") || op(p, 0, "|") || op(p, 0, "^") || op(p, 0, "||")
 	                   || (DB2(p) && word_is(p, 0, "concat") && kind(p, 1) != T_LP))) {
-		size_t n = wrap(p, mark, N_BIN);
+		int ok = chain_op(p, mark, N_BIN);
 		bump(p, kind(p, 0) == T_WORD ? R_KEYWORD : R_NONE);
 		mult(p);
-		close_(p, n);
+		if (ok) chain_close(p, mark);
 	}
+	chain_end(p, mark, base);
 }
 /* PostgreSQL: an operator of its own (not arithmetic, comparison or a separator):
    ->>, @>, ~, &&, .. */
@@ -730,14 +780,15 @@ static int pg_other_op(P *p)
 }
 static void other(P *p)
 {
-	size_t mark = p->m->nn;
+	size_t mark = p->m->nn, base = p->nlinks;
 	additive(p);
 	while (!p->err && pg_other_op(p)) {
-		size_t n = wrap(p, mark, N_BIN);
+		int ok = chain_op(p, mark, N_BIN);
 		bump(p, R_NONE);
 		additive(p);
-		close_(p, n);
+		if (ok) chain_close(p, mark);
 	}
+	chain_end(p, mark, base);
 }
 static int cmp_op(P *p)
 {
@@ -830,26 +881,28 @@ static void not_(P *p)
 }
 static void and_(P *p)
 {
-	size_t mark = p->m->nn;
+	size_t mark = p->m->nn, base = p->nlinks;
 	not_(p);
 	while (!p->err && kw(p, 0) == K_and) {
-		size_t n = wrap(p, mark, N_AND);
+		int ok = chain_op(p, mark, N_AND);
 		bump(p, R_KEYWORD);
 		not_(p);
-		close_(p, n);
+		if (ok) chain_close(p, mark);
 	}
+	chain_end(p, mark, base);
 }
 static void expr(P *p)
 {
 	if (++p->depth > MAXDEPTH) { fail(p); p->depth--; return; }
-	size_t mark = p->m->nn;
+	size_t mark = p->m->nn, base = p->nlinks;
 	and_(p);
 	while (!p->err && kw(p, 0) == K_or) {
-		size_t n = wrap(p, mark, N_OR);
+		int ok = chain_op(p, mark, N_OR);
 		bump(p, R_KEYWORD);
 		and_(p);
-		close_(p, n);
+		if (ok) chain_close(p, mark);
 	}
+	chain_end(p, mark, base);
 	while (!p->err && kind(p, 0) == T_PARAM && !line_start(p, 0)) leaf(p, N_TPARAM, R_NONE);
 	p->depth--;
 }
@@ -1041,7 +1094,7 @@ static void select_core(P *p)
 {
 	size_t n = open_(p, N_SELECT);
 	if (PG(p) && word_is(p, 0, "perform")) bump(p, R_KEYWORD); else need_kw(p, K_select);
-	eat_kw(p, K_all) || eat_kw(p, K_distinct);
+	if (!eat_kw(p, K_all)) eat_kw(p, K_distinct);
 	if (PG(p) && last_kw(p) == K_distinct && kw(p, 0) == K_on && kind(p, 1) == T_LP) { bump(p, R_KEYWORD); paren_run(p); }   /* distinct on (a, b) */
 	if (kw(p, 0) == K_top) top_(p);
 	size_t l = open_(p, N_LIST);
@@ -1186,15 +1239,16 @@ static void query(P *p)
 {
 	if (++p->depth > MAXDEPTH) { fail(p); p->depth--; return; }
 	if (cte_ahead(p, 0)) with_(p);
-	size_t mark = p->m->nn;
+	size_t mark = p->m->nn, base = p->nlinks;
 	query_term(p);
 	while (!p->err && (kw(p, 0) == K_union || kw(p, 0) == K_except || kw(p, 0) == K_intersect)) {
-		size_t n = wrap(p, mark, N_SETOP);
+		int ok = chain_op(p, mark, N_SETOP);
 		bump(p, R_KEYWORD);
 		eat_kw(p, K_all);
 		query_term(p);
-		close_(p, n);
+		if (ok) chain_close(p, mark);
 	}
+	chain_end(p, mark, base);
 	query_tail(p);
 	p->depth--;
 }
@@ -2770,7 +2824,7 @@ static void list(P *p, int stop1, int stop2)
 int bm_parse(Bm *m)
 {
 	P p = { m, 0, 0, 0, 0, 0, (m->opts & BM_OPT_TEMPLATE) != 0, m->opts & BM_OPT_DIALECT, NULL, 0,
-	        (m->opts & BM_OPT_TEMPLATE) && (m->opts & BM_OPT_DIALECT) == BM_OPT_PG };
+	        (m->opts & BM_OPT_TEMPLATE) && (m->opts & BM_OPT_DIALECT) == BM_OPT_PG, NULL, 0, 0 };
 	m->nn = 0;
 	size_t f = open_(&p, N_FILE);
 	while (sig(&p, 0) < m->nt && !m->oom) {
@@ -2832,13 +2886,22 @@ int bm_parse(Bm *m)
 	close_(&p, f);
 	if (m->nn) m->n[0].z = (uint32_t)m->nt, m->n[0].a = 0;
 	/* flags: errors and template parameters propagate to ancestors */
-	for (size_t i = m->nn; i-- > 0; ) {
-		Node *n = &m->n[i];
-		for (uint32_t t = n->a; t < n->z && !(n->flags & NF_TEMPLATE); t++)
-			if (m->t[t].kind == T_PARAM) n->flags |= NF_TEMPLATE;
-		for (size_t c = i + 1; c < n->end; c = m->n[c].end) n->flags |= m->n[c].flags & NF_ERROR;
+	/* (a prefix count of the parameters answers "is one in [a, z)" at once: a scan per node is quadratic on a chain) */
+	uint32_t *params = m->al.realloc(m->al.ctx, NULL, (m->nt + 1) * sizeof *params);
+	if (!params) m->oom = 1;
+	else {
+		params[0] = 0;
+		for (size_t t = 0; t < m->nt; t++) params[t + 1] = params[t] + (m->t[t].kind == T_PARAM);
+		for (size_t i = m->nn; i-- > 0; ) {
+			Node *n = &m->n[i];
+			uint32_t za = n->z < m->nt ? n->z : (uint32_t)m->nt, aa = n->a < za ? n->a : za;
+			if (params[za] - params[aa]) n->flags |= NF_TEMPLATE;
+			for (size_t c = i + 1; c < n->end; c = m->n[c].end) n->flags |= m->n[c].flags & NF_ERROR;
+		}
+		m->al.realloc(m->al.ctx, params, 0);
 	}
 	if (p.memo) m->al.realloc(m->al.ctx, p.memo, 0);
+	if (p.links) m->al.realloc(m->al.ctx, p.links, 0);
 	return m->oom ? -1 : 0;
 }
 

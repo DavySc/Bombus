@@ -1,8 +1,8 @@
 {
   "name": "bombus",
   "displayName": "Bombus",
-  "description": "Formats T-SQL in the Bombus code style and shows what is not in it (runs the bombus command).",
-  "version": "0.4.0",
+  "description": "Formats T-SQL in the Bombus code style",
+  "version": "0.4.1",
   "publisher": "local",
   "private": true,
   "engines": {
@@ -19,6 +19,16 @@
     "onStartupFinished"
   ],
   "contributes": {
+    "commands": [
+      {
+        "command": "bombus.selectDialect",
+        "title": "Bombus: Select SQL Dialect"
+      },
+      {
+        "command": "bombus.toggleTemplate",
+        "title": "Bombus: Toggle Template Mode"
+      }
+    ],
     "configuration": {
       "title": "Bombus",
       "properties": {

@@ -126,6 +126,8 @@ typedef struct {
 	uint8_t *tf, *mode;       /* per token: TF_* flags, MODE_* */
 	uint32_t *parent;         /* per node, UINT32_MAX for a root */
 	uint32_t *prev;           /* per node: the sibling before it, UINT32_MAX if none */
+	uint32_t *cond_up;        /* per node: its nearest ancestor that is not an and, or or not (UINT32_MAX if none) */
+	uint32_t *setop_up;       /* per node: its nearest ancestor that is not a set operation (UINT32_MAX if none) */
 	uint8_t *nmode;           /* per node */
 	uint8_t *kept;            /* per token: in a kept range, an unparsed statement or one the fallback keeps (m->keep), not -- fmt: off */
 	size_t lines;             /* lines in the text */
@@ -146,6 +148,7 @@ typedef struct {
 	uint32_t *anchor;         /* the token whose column it derives from */
 	int32_t *delta;
 	const char **why;         /* the rule's message */
+	uint32_t *lfirst;         /* per token: the first token of its line (for the brk the table was built on) */
 } Rel;
 int bm_relations(Bm *m, const Facts *f, const uint8_t *brk, Rel *r);
 void bm_relations_free(Bm *m, Rel *r);

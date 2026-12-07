@@ -14,7 +14,10 @@ static int is_word(const Bm *m, size_t t, const char *w)
 {
 	size_t n = strlen(w);
 	if (t >= m->nt || m->t[t].kind != T_WORD || tlen(m, t) != n) return 0;
-	for (size_t i = 0; i < n; i++) if ((m->src[m->t[t].s + i] | 32) != w[i]) return 0;
+	for (size_t i = 0; i < n; i++) {
+		char c = m->src[m->t[t].s + i];   /* fold letters only: '_' | 32 is not '_' */
+		if ((c >= 'A' && c <= 'Z' ? c + 32 : c) != w[i]) return 0;
+	}
 	return 1;
 }
 

@@ -21,11 +21,64 @@ function bundled() {
 // bombus.path when set, else the bundled one, else bombus on PATH
 function command(cfg) { return cfg.get('path') || bundled() || 'bombus'; }
 
+// ---- dialect per file ----
+
+const DIALECTS = { tsql: 'T-SQL', db2: 'Db2 for i', pg: 'PostgreSQL' };
+let state;   // context.workspaceState: per-file dialect overrides
+let item;    // status bar item
+
+function overrides() { return state.get('dialects') || {}; }
+// the dialect picked for this file, else the bombus.dialect setting
+function dialectOf(doc) {
+	return overrides()[doc.uri.toString()] || vscode.workspace.getConfiguration('bombus', doc.uri).get('dialect') || 'tsql';
+}
+
+// template mode of this file: the picked one, else the bombus.template setting
+function templateOf(doc) {
+	const own = (state.get('templates') || {})[doc.uri.toString()];
+	return own !== undefined ? own : !!vscode.workspace.getConfiguration('bombus', doc.uri).get('template');
+}
+
+async function toggleTemplate() {
+	const ed = vscode.window.activeTextEditor;
+	if (!ed) return;
+	const doc = ed.document, all = { ...(state.get('templates') || {}) };
+	all[doc.uri.toString()] = !templateOf(doc);
+	await state.update('templates', all);
+	vscode.window.setStatusBarMessage(`Bombus: template mode ${all[doc.uri.toString()] ? 'on' : 'off'} for this file`, 4000);
+	showDialect();
+	check(doc);
+}
+
+function showDialect() {
+	const ed = vscode.window.activeTextEditor;
+	if (!ed || !handles(ed.document)) { item.hide(); return; }
+	const own = !!overrides()[ed.document.uri.toString()];
+	item.text = `$(database) ${DIALECTS[dialectOf(ed.document)]}${templateOf(ed.document) ? ' (template)' : ''}`;
+	item.tooltip = `Bombus SQL dialect${own ? ' (set for this file)' : ' (from settings)'}: click to change`;
+	item.show();
+}
+
+async function pickDialect() {
+	const ed = vscode.window.activeTextEditor;
+	if (!ed) return;
+	const doc = ed.document, key = doc.uri.toString(), current = dialectOf(doc);
+	const items = Object.entries(DIALECTS).map(([id, label]) => ({ id, label, description: id === current ? 'current' : '' }));
+	items.push({ id: '', label: 'Use the bombus.dialect setting', description: vscode.workspace.getConfiguration('bombus', doc.uri).get('dialect') });
+	const pick = await vscode.window.showQuickPick(items, { placeHolder: 'SQL dialect of this file' });
+	if (!pick) return;
+	const all = { ...overrides() };
+	if (pick.id) all[key] = pick.id; else delete all[key];
+	await state.update('dialects', all);
+	showDialect();
+	check(doc);
+}
+
 // runs bombus on text; resolves { code, out, err }
 function run(doc, args, text) {
 	const cfg = vscode.workspace.getConfiguration('bombus', doc.uri);
 	const dialect = cfg.get('dialect');
-	const all = [...(cfg.get('template') ? ['-t'] : []), ...(dialect && dialect !== 'tsql' ? ['--dialect', dialect] : []), ...args, '-'];
+	const all = [...(templateOf(doc) ? ['-t'] : []), ...(dialect && dialect !== 'tsql' ? ['--dialect', dialect] : []), ...args, '-'];
 	return new Promise((resolve, reject) => {
 		const p = spawn(command(cfg), all, { windowsHide: true });
 		const out = [], err = [];
@@ -60,7 +113,13 @@ async function format(doc, range) {
 	let r;
 	try { r = await run(doc, args, text); }
 	catch (e) { vscode.window.showErrorMessage(`Bombus: cannot run bombus (${e.message}); set bombus.path`); return []; }
-	if (r.code === 2) { vscode.window.showErrorMessage(`Bombus: ${r.err.trim()}`); return []; }
+	// only 0 (formatted) and 1 (formatted, a statement kept) carry a result; a signal (null), 2, 3 or an
+	// empty result for a non-empty text must never replace the document
+	if (r.code !== 0 && r.code !== 1) {
+		vscode.window.showErrorMessage(`Bombus: ${r.err.trim() || `bombus stopped (${r.code === null ? 'killed by a signal' : 'exit ' + r.code})`}`);
+		return [];
+	}
+	if (text.length && !r.out.length) { vscode.window.showErrorMessage('Bombus: bombus returned no text; the document is unchanged'); return []; }
 	if (doc.getText() !== text) return [];   // changed while bombus ran
 	if (r.code === 1) vscode.window.setStatusBarMessage('Bombus: a statement was kept as written (see Problems)', 5000);
 	return minimalEdit(doc, r.out);
@@ -115,17 +174,24 @@ function later(doc) {
 }
 
 function activate(context) {
+	state = context.workspaceState;
+	item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 90);
+	item.command = 'bombus.selectDialect';
 	const sql = languages().map(language => ({ language }));
 	context.subscriptions.push(
-		diagnostics,
+		diagnostics, item,
+		vscode.commands.registerCommand('bombus.selectDialect', pickDialect),
+		vscode.commands.registerCommand('bombus.toggleTemplate', toggleTemplate),
+		vscode.window.onDidChangeActiveTextEditor(showDialect),
 		vscode.languages.registerDocumentFormattingEditProvider(sql, { provideDocumentFormattingEdits: doc => format(doc) }),
 		vscode.languages.registerDocumentRangeFormattingEditProvider(sql, { provideDocumentRangeFormattingEdits: (doc, range) => format(doc, range) }),
 		vscode.workspace.onDidOpenTextDocument(check),
 		vscode.workspace.onDidSaveTextDocument(check),
 		vscode.workspace.onDidChangeTextDocument(e => { if (handles(e.document)) later(e.document); }),
 		vscode.workspace.onDidCloseTextDocument(doc => diagnostics.delete(doc.uri)),
-		vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('bombus')) vscode.workspace.textDocuments.forEach(check); }),
+		vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('bombus')) { showDialect(); vscode.workspace.textDocuments.forEach(check); } }),
 	);
+	showDialect();
 	vscode.workspace.textDocuments.forEach(check);
 }
 

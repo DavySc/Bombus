@@ -122,7 +122,10 @@ void bm_free_text(const BmAlloc *al, char *text);
    before the first; the gap after the last only at the end of the text.
    On return, replace src[*a, *z) by out[*oa, *oz); the edit starts and
    ends at bytes that change (*a == *z and *oa == *oz: no change).  Returns
-   0, or -1 when out of memory (nothing set). */
+   0, or -1 when out of memory (nothing set).  A range past the end of src
+   is clamped to it, one that runs backwards is empty.  When out does not hold
+   the tokens of src (it is not a result of bm_format(src)), no part of it can
+   be matched to src: the edit replaces all of src. */
 int bm_edit(const char *src, size_t len, const char *out, size_t outlen, const BmAlloc *al, unsigned opts,
             size_t *a, size_t *z, size_t *oa, size_t *oz);
 

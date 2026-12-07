@@ -42,6 +42,9 @@ is lint, not a reason to break.
 - `select`, `from`, joins (`join`, `left join`, `cross apply`, ...), `where`, `group by`, `having`,
   `order by`, `union [all]`, `values`, `set` (of `update`), `output` start a line at the statement's
   column, inside subqueries too, where they line up under the inner `select`.
+- The items of a `from` list and of a `with` list that start a line (after a comma, or with the comma
+  moved to the line before) line up under the first item: `from a,` / `     b`. A leading comma is
+  moved to the end of the line before, as in a select list.
 - A subquery may stay on one line when the author wrote it on one line and it fits:
   `exists (select 1 from #names)`.
 - `insert ... values (...)` written on one line stays on one line; otherwise `values` starts its own

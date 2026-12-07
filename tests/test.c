@@ -2,6 +2,7 @@
    case).  Exit status 0 when all pass. */
 #include <time.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "bm.h"
 
@@ -799,6 +800,74 @@ static void test_versions(void)
 	for (size_t i = 0; i < sizeof syntax / sizeof *syntax; i++) parses(0, syntax[i], 0, syntax[i]);
 }
 
+/* regressions from the audit of the public repo */
+static void test_audit(void)
+{
+	/* an operand that is missing in a long list (the node array was one slot short): no read past it */
+	char big[512] = "select ";
+	for (int i = 0; i < 28; i++) strcat(big, "x,");
+	strcat(big, "(::int)");
+	parses(BM_OPT_PG, big, 1, "missing operand before ::");
+	big[strlen(big) - 7] = 0;
+	strcat(big, "(collate x)");
+	parses(0, big, 1, "missing operand before collate");
+	/* empty input: every API accepts it */
+	formats(0, "", "", "empty text");
+	checks(0, "", "", "empty text");
+	/* all-caps names in brackets are names unless the text is a template */
+	formats(0, "select\n  [ID],\n      [NAME]\nfrom t\n", "select\n    [ID],\n    [NAME]\nfrom t\n", "[ID] is a name");
+	formats(BM_OPT_TEMPLATE, "select\n  [COLS]\nfrom t\n", "select\n  [COLS]\nfrom t\n", "[COLS] is a parameter in a template");
+	/* fmt: on ends the region at once; fmt: offset is no directive */
+	formats(0, "-- fmt: off\nselect  1\n-- fmt: on\n select 3\n", "-- fmt: off\nselect  1\n-- fmt: on\nselect 3\n", "text after fmt: on");
+	formats(0, "-- fmt: offset\nselect  1\n", "-- fmt: offset\nselect 1\n", "fmt: offset");
+	/* a ; below GO stays there (go; is no GO) */
+	formats(0, "select 1\ngo\n;\nselect 2\n", "select 1\ngo\n;\nselect 2\n", "; after go");
+	/* a leading-comma list of tables or ctes aligns under its first item: no staircase */
+	formats(0, "select a\nfrom t1\n,t2\n,t3\n", "select a\nfrom t1,\n     t2,\n     t3\n", "leading-comma from list");
+	formats(0, "with a as (select 1)\n,b as (select 2)\nselect * from a\n", "with a as (select 1),\n     b as (select 2)\nselect * from a\n", "leading-comma cte list");
+	/* line breaks inside a token are not the file's: an LF in a comment of a CRLF file, a CR in a string */
+	formats(0, "select a\r\n= /*\n*/ 1\r\n", "select a = /*\n*/ 1\r\n", "LF inside a comment in a CRLF file");
+	formats(0, "select 'a\rb'\nfrom   t\n", "select 'a\rb'\nfrom t\n", "CR inside a string");
+	/* a comment line before a parameter line stays with it */
+	formats(BM_OPT_TEMPLATE, "select\n-- columns\n[COLS]\nfrom t\n", "select\n-- columns\n[COLS]\nfrom t\n", "comment before a parameter line");
+	/* the layout of a query does not depend on how many conditions follow it (the tree walk had a depth cap) */
+	{
+		const char *head = "select 1\nfrom t\nwhere exists (select 1\n    from u\n              order by x)\n  and a = 1\n";
+		char *few = malloc(strlen(head) + 10 * 16 + 64), *many = malloc(strlen(head) + 700 * 16 + 64);
+		strcpy(few, head), strcpy(many, head);
+		for (int i = 0; i < 10; i++) strcat(few, "  and a = 1\n");
+		for (int i = 0; i < 700; i++) strcat(many, "  and a = 1\n");
+		char *o1 = NULL, *o2 = NULL;
+		size_t n1 = 0, n2 = 0, k1 = 0, k2 = 0;
+		BmFinding *f1 = NULL, *f2 = NULL;
+		CHECK(bm_format(few, strlen(few), NULL, 0, &o1, &n1, &f1, &k1) == 0 && bm_format(many, strlen(many), NULL, 0, &o2, &n2, &f2, &k2) == 0, "and-chains: format failed");
+		const char *p1 = o1 ? strstr(o1, "order by") : NULL, *p2 = o2 ? strstr(o2, "order by") : NULL;
+		CHECK(p1 && p2, "and-chains: no order by in the output");
+		if (p1 && p2) {
+			const char *b1 = p1, *b2 = p2;
+			while (b1 > o1 && b1[-1] != '\n') b1--;
+			while (b2 > o2 && b2[-1] != '\n') b2--;
+			CHECK(p1 - b1 == p2 - b2, "and-chains: order by at column %d with 10 conditions after, %d with 700", (int)(p1 - b1), (int)(p2 - b2));
+		}
+		bm_free_findings(NULL, f1), bm_free_findings(NULL, f2);
+		bm_free_text(NULL, o1), bm_free_text(NULL, o2);
+		free(few), free(many);
+	}
+	/* a long and-chain is walked, not recursed into */
+	size_t n = 20000;
+	char *chain = malloc(n * 12 + 64);
+	strcpy(chain, "select 1\nfrom t\nwhere a = 1");
+	for (size_t i = 0; i < n; i++) strcat(chain, "\nand a = 1");
+	strcat(chain, "\n");
+	char *out = NULL;
+	size_t on = 0, nf = 0;
+	BmFinding *f = NULL;
+	CHECK(bm_format(chain, strlen(chain), NULL, 0, &out, &on, &f, &nf) == 0, "long and-chain: format failed");
+	bm_free_findings(NULL, f);
+	bm_free_text(NULL, out);
+	free(chain);
+}
+
 int main(void)
 {
 	test_words();
@@ -809,6 +878,7 @@ int main(void)
 	test_dialects();
 	test_postgresql();
 	test_versions();
+	test_audit();
 	if (failures) { printf("%d failed\n", failures); return 1; }
 	printf("all tests pass\n");
 	return 0;

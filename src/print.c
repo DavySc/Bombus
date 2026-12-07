@@ -50,6 +50,7 @@ typedef struct {
 	const char *eol; size_t eol_n;
 	int32_t cur;              /* the output's current column */
 	int32_t shift;            /* the kept range being written: how far its lines move */
+	size_t run_end;           /* the first token after the comment run line_col saw last */
 	const char *fail;         /* why the text is kept as written */
 } P;
 
@@ -210,7 +211,8 @@ static int32_t line_col(P *p, size_t t)
 	const Bm *m = p->m;
 	if (!is_comment_kind(m->t[t].kind)) return code_col(p, t);
 	size_t nx = t + 1;
-	while (nx < m->nt && is_comment_kind(m->t[nx].kind)) nx++;
+	if (nx < p->run_end) nx = p->run_end;
+	else { while (nx < m->nt && is_comment_kind(m->t[nx].kind)) nx++; p->run_end = nx; }
 	if (nx < m->nt && p->brk[nx] && (p->f.mode[nx] == MODE_CHECK || placed(p, nx)) && p->f.mode[t] == MODE_CHECK) return code_col(p, nx);
 	return shift_col(p, t);
 }
@@ -243,7 +245,9 @@ static void write_text(P *p)
 	size_t bom = m->len >= 3 && !memcmp(s, "\xEF\xBB\xBF", 3) ? 3 : 0;
 	put(p, s, bom);
 	p->cur = 0;
+	size_t lf = 0;   /* the first token of the input line of t */
 	for (size_t t = 0; t < m->nt; t++) {
+		if (t && p->f.line[t] != p->f.line[t - 1]) lf = t;
 		size_t gs = t ? m->t[t - 1].e : bom, ge = m->t[t].s;
 		int skip = bm_kept_gap(m, &p->f, t), start = bm_kept_start(m, &p->f, t);
 		size_t ls = gs;   /* the start of t's input line, if the gap has a line break */
@@ -273,8 +277,7 @@ static void write_text(P *p)
 		}
 		p->col[t] = p->cur;
 		if (start) {   /* the range moves as its first line does, or as the line it starts in */
-			size_t q = t;
-			while (q > 0 && p->f.line[q - 1] == p->f.line[t]) q--;
+			size_t q = lf;
 			p->shift = p->col[q] - (int32_t)p->f.col[q];
 		}
 		token(p, t);
@@ -292,9 +295,16 @@ int bm_print(Bm *m, char **out, size_t *outlen, const char **fail)
 	P p = { 0 };
 	p.m = m;
 	*out = NULL, *outlen = 0, *fail = NULL;
-	for (size_t i = 0; i < m->len; i++)
-		if (m->src[i] == '\r' && (i + 1 >= m->len || m->src[i + 1] != '\n')) { *fail = "not formatted: a line break of a lone CR"; return 1; }
-	const char *nlpos = memchr(m->src, '\n', m->len);
+	/* the line breaks are those between tokens: a CR or LF inside a string or a comment is part of it.
+	   A lone CR between tokens cannot be kept; the file's line break is the first LF between tokens */
+	const char *nlpos = NULL;
+	for (size_t t = 0; t <= m->nt; t++) {
+		size_t e = t < m->nt ? m->t[t].s : m->len;
+		for (size_t i = t ? m->t[t - 1].e : 0; i < e; i++) {
+			if (m->src[i] == '\r' && (i + 1 >= m->len || m->src[i + 1] != '\n')) { *fail = "not formatted: a line break of a lone CR"; return 1; }
+			if (m->src[i] == '\n' && !nlpos) nlpos = m->src + i;
+		}
+	}
 	p.eol = nlpos && nlpos > m->src && nlpos[-1] == '\r' ? "\r\n" : "\n";
 	p.eol_n = strlen(p.eol);
 	int r = -1;
