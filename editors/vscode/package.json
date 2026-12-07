@@ -2,7 +2,7 @@
   "name": "bombus",
   "displayName": "Bombus",
   "description": "Formats T-SQL in the Bombus code style",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "publisher": "local",
   "private": true,
   "engines": {
