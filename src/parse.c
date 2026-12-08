@@ -1619,7 +1619,7 @@ static void set_(P *p)
 	}
 	size_t n = open_(p, N_SET_OPTION);
 	bump(p, R_KEYWORD);
-	if (kind(p, 0) == T_WORD && op(p, 1, "=")) { fail(p); close_(p, n); return; }   /* set Name = x: no option (a forgotten @), kept as written */
+	if (!PG(p) && !DB2(p) && kind(p, 0) == T_WORD && op(p, 1, "=")) { fail(p); close_(p, n); return; }   /* set Name = x: no option (a forgotten @), kept as written */
 	skip_rest(p, 1);
 	close_(p, n);
 }
