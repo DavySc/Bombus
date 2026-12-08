@@ -343,7 +343,27 @@ static void test_checker(void)
 		else formats(0, mutated, base, what);
 	}
 	formats(0, base, base, "the base text");
-	formats(0, "insert into t (a, b,\n   c)\nvalues (1, 2, 3)\n", "insert into t (\n                  a,\n                  b,\n                  c)\nvalues (1, 2, 3)\n", "an insert column list over more lines: one column per line");
+	formats(0, "insert into t (a, b,\n   c)\nvalues (1, 2, 3)\n", "insert into t\n(\n    a,\n    b,\n    c\n)\nvalues (1, 2, 3)\n", "an insert column list over more lines: ( and ) alone, one column per line");
+	formats(0, "if 1 = 1\n    insert into t (a,\n  b) select 1, 2\n", "if 1 = 1\n    insert into t\n    (\n        a,\n        b\n    )\n    select 1, 2\n", "an insert column list over more lines, indented");
+	/* ALTER DATABASE .. SET .. ON, no `;`: the next statement is formatted */
+	formats(0, "alter database db set auto_close on\nselect A.Foo FROM Tbl A where A.x=1\n", "alter database db set auto_close on\nselect A.Foo from Tbl A where A.x = 1\n", "alter database set on, no semicolon");
+	{   /* bug hunt 2026-12-08: a statement ending in a word that dangling() once took for unfinished, no `;` */
+		static const char *const ends[] = { "alter database scoped configuration set legacy_cardinality_estimation = on", "alter database current set query_store = on",
+		    "alter database Db set auto_update_statistics_async on", "grant select on dbo.Tbl to Bob with grant option", "grant select on dbo.Tbl to Bob",
+		    "revoke grant option for select on dbo.Tbl from Bob", "backup database db to disk = 'x' with init", "create view v as select 1 a with check option", NULL };
+		for (int i = 0; ends[i]; i++) {
+			char sql[256], exp[256];
+			snprintf(sql, sizeof sql, "%s\nselect A.x FROM Tbl A where A.x=1\n", ends[i]);
+			snprintf(exp, sizeof exp, "%s\nselect A.x from Tbl A where A.x = 1\n", ends[i]);
+			formats(0, sql, exp, ends[i]);
+		}
+	}
+	formats(BM_OPT_PG, "\\set ON_ERROR_STOP on\n\\c MyDb\n\\pset null 'NULL'\nselect Abc,B from Tbl;\n", "\\set ON_ERROR_STOP on\n\\c MyDb\n\\pset null 'NULL'\nselect Abc, B from Tbl;\n", "a psql meta-command line keeps its case");
+	formats(0, "create procedure dbo.MyProc @A int, MyB int as select 1\n", "create procedure dbo.MyProc @A int, MyB int as select 1\n", "a name in a routine header is no option: kept as written");
+	formats(0, "create procedure <Procedure_Name, sysname, ProcedureName> as select 1\n", "create procedure <Procedure_Name, sysname, ProcedureName> as select 1\n", "an SSMS template header: kept as written");
+	formats(0, "create procedure dbo.P with execute as owner, recompile as select Abc,B from Tbl\n", "create procedure dbo.P with execute as owner, recompile as select Abc, B from Tbl\n", "with execute as owner in a header");
+	formats(0, "set MyCol = 2\nselect Abc,B from Tbl\n", "set MyCol = 2\nselect Abc, B from Tbl\n", "set Name = x: kept as written");
+	formats(BM_OPT_DB2, "set schema MyLib\nset path = MyLib, QSYS2\n", "set schema MyLib\nset path = MyLib, QSYS2\n", "Db2 set schema/path: names as typed");
 	/* a SET option ending in ON, no `;`: the next statement is formatted, not swallowed */
 	formats(0, "set nocount on\nselect A.Foo, B.Bar FROM Tbl A where A.x=1\n", "set nocount on\nselect A.Foo, B.Bar from Tbl A where A.x = 1\n", "set nocount on, no semicolon, the next statement is formatted");
 	/* review regressions (2026-12-04) */

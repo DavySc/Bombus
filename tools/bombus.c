@@ -19,7 +19,7 @@
 #include "bombus.h"
 
 /* the release; build.sh checks it against the extension's package.json */
-#define BM_VERSION "0.5.2"
+#define BM_VERSION "0.5.3"
 static const char version_text[] = "bombus " BM_VERSION "\n";
 
 static const char usage_text[] =

@@ -94,6 +94,7 @@ int bm_case_rule(const Bm *m, const Facts *f, size_t i, const char **why)
 		   elsewhere in a generic statement (DDL) a word may be a name */
 		if (!(f->tf[i] & TF_SET_OPTION) || (f->tf[i] & TF_IDENT_NEXT) || after_dot || before_dot) return 0;
 		if (i && is_op(m, i - 1, "=")) return 0;
+		if ((m->opts & BM_OPT_DIALECT) && !bm_known_in(bm_word(s, n), m->opts & BM_OPT_DIALECT)) return 0;   /* Db2, PostgreSQL: a name (set schema MyLib, set path = MyLib) as typed */
 		return *why = "a SET option in capitals", BM_CASE;
 	}
 	if (i && tkw(m, i - 1) == K_collate) return 0;   /* a collation name keeps its case */

@@ -400,6 +400,15 @@ void bm_break_rules(Bm *m, const Layout *l, BmVerdict v, void *ctx)
 					need_line(&b, first_sig(m, ch), "a part of an insert over more lines: starts a line");
 				if (ck == N_COLUMNS && m->t[first_sig(m, ch)].kind == T_LP && spans_lines(&b, ch)) {   /* the column list over more lines: one column per line */
 					int d = 0;
+					size_t lp = first_sig(m, ch), rp = SIZE_MAX;
+					need_line(&b, lp, "the ( of an insert's column list over more lines: alone on its line");
+					for (size_t t = lp; t < m->n[ch].z; t++) {
+						int tk = m->t[t].kind;
+						if (tk == T_LP) d++;
+						else if (tk == T_RP && --d == 0) { rp = t; break; }
+					}
+					if (rp != SIZE_MAX) need_line(&b, rp, "the ) of an insert's column list over more lines: alone on its line");
+					d = 0;
 					size_t f1 = next_sig(m, first_sig(m, ch) + 1);
 					if (f1 < m->n[ch].z && m->t[f1].kind != T_RP) need_line(&b, f1, "the first column of an insert's list over more lines: starts a line");
 					for (size_t t = first_sig(m, ch); t < m->n[ch].z; t++) {

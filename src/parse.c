@@ -294,13 +294,18 @@ static int word_is_tok(P *p, size_t t, const char *s);
 static int dangling(P *p, int first)
 {
 	if (!p->last) return 0;
-	if (first == K_set) return 0;   /* SET NOCOUNT ON, SET XACT_ABORT ON: `on` ends the option */
 	size_t t = p->last - 1;
 	if (p->m->t[t].kind == T_COMMA) return 1;
-	static const char *const w[] = { "grant", "deny", "revoke", "create", "alter", "drop", "table", "index", "concurrently", "unique", "clustered",
-	                                 "nonclustered", "global", "temporary", "on", "to", "from", "with", "option", NULL };
-	for (int i = 0; w[i]; i++) if (word_is_tok(p, t, w[i])) return 1;
-	return 0;
+	/* a word that opens a statement (or a modifier before the object) wants what follows it */
+	static const char *const lead[] = { "grant", "deny", "revoke", "create", "alter", "drop", "table", "index", "concurrently", "unique", "clustered",
+	                                    "nonclustered", "global", "temporary", NULL };
+	for (int i = 0; lead[i]; i++) if (word_is_tok(p, t, lead[i])) return first != K_set;   /* SET x = TABLE .. is no statement's start */
+	/* a word that wants an object after it: only in a grant, a deny, a revoke, a create. At the end of another
+	   statement it is a value or an option (SET NOCOUNT ON, ALTER DATABASE .. SET .. ON, BACKUP .. WITH ..) */
+	static const char *const more[] = { "on", "to", "from", "with", NULL };
+	if (first == K_grant || first == K_deny || first == K_revoke || first == K_create)
+		for (int i = 0; more[i]; i++) if (word_is_tok(p, t, more[i])) return 1;
+	return 0;   /* `option` ends WITH GRANT OPTION and WITH CHECK OPTION */
 }
 static void skip_rest(P *p, int stop_on_semi)
 {
@@ -1518,7 +1523,7 @@ static void generic(P *p)
 {
 	size_t n = open_(p, N_GENERIC);
 	int w = kw(p, 0);
-	bump(p, R_KEYWORD);
+	bump(p, PG(p) && kind(p, 0) == T_WORD && p->m->src[p->m->t[sig(p, 0)].s] == '\\' ? R_NONE : R_KEYWORD);   /* a psql meta-command line: as written (variables, database names, strings) */
 	/* DROP .. IF EXISTS: IF is no statement here */
 	if (w == K_drop && kw(p, 1) == K_if && kw(p, 2) == K_exists) { bump(p, R_KEYWORD); bump(p, R_KEYWORD); bump(p, R_KEYWORD); }
 	skip_rest(p, 1);
@@ -1614,6 +1619,7 @@ static void set_(P *p)
 	}
 	size_t n = open_(p, N_SET_OPTION);
 	bump(p, R_KEYWORD);
+	if (kind(p, 0) == T_WORD && op(p, 1, "=")) { fail(p); close_(p, n); return; }   /* set Name = x: no option (a forgotten @), kept as written */
 	skip_rest(p, 1);
 	close_(p, n);
 }
@@ -1755,6 +1761,27 @@ static void routine_params(P *p, int paren)
 	if (paren) need_kind(p, T_RP);
 	close_(p, n);
 }
+/* T-SQL routine header, between the name (and parameters) and AS: the option words, kept as keywords. Any other
+   word is no option: the header fails (kept as written, with a finding) instead of its name being recased.
+   WITH EXECUTE AS owner/caller/self/'user' takes its own AS. */
+static void header_options(P *p)
+{
+	static const char *const ok[] = { "with", "for", "after", "instead", "of", "insert", "update", "delete", "not", "replication", "recompile", "encryption",
+	                                  "append", "native_compilation", "schemabinding", "view_metadata", "result", "sets", "none", NULL };
+	while (!p->err && !at_end(p) && kw(p, 0) != K_as) {
+		if (kind(p, 0) == T_COMMA || kind(p, 0) == T_PARAM) { bump(p, R_NONE); continue; }
+		if (kw(p, 0) == K_execute && kw(p, 1) == K_as) {
+			bump(p, R_KEYWORD); bump(p, R_KEYWORD);
+			if (kind(p, 0) == T_STRING) bump(p, R_NONE);
+			else if (word_is(p, 0, "owner") || word_is(p, 0, "caller") || word_is(p, 0, "self")) bump(p, R_KEYWORD);
+			else fail(p);
+			continue;
+		}
+		int known = 0;
+		for (int i = 0; ok[i]; i++) if (word_is(p, 0, ok[i])) known = 1;
+		if (known) bump(p, R_KEYWORD); else { fail(p); break; }
+	}
+}
 static void routine(P *p)
 {
 	size_t n = open_(p, N_ROUTINE);
@@ -1762,11 +1789,12 @@ static void routine(P *p)
 	if (eat_kw(p, K_or)) need_kw(p, K_alter);
 	int what = kw(p, 0);
 	bump(p, R_KEYWORD);
+	if (!name_kind(kind(p, 0)) && kind(p, 0) != T_DOT) { fail(p); close_(p, n); return; }   /* no name (an SSMS template's <Name, type, value>): kept as written */
 	dotted(p, R_NAME);
 	if (what == K_proc || what == K_procedure) {
 		if (kind(p, 0) == T_LP) routine_params(p, 1);
 		else if (kind(p, 0) == T_VAR) routine_params(p, 0);
-		while (!p->err && kw(p, 0) != K_as && !at_end(p)) bump(p, R_KEYWORD);   /* with recompile, for replication */
+		header_options(p);   /* with recompile, for replication, execute as */
 		need_kw(p, K_as);
 		list(p, 0, 0);
 	} else if (what == K_function) {
@@ -1783,12 +1811,12 @@ static void routine(P *p)
 	} else if (what == K_trigger) {
 		need_kw(p, K_on);
 		dotted(p, R_NAME);
-		while (!p->err && kw(p, 0) != K_as && !at_end(p)) bump(p, R_KEYWORD);
+		header_options(p);
 		need_kw(p, K_as);
 		list(p, 0, 0);
 	} else if (what == K_view) {
 		if (kind(p, 0) == T_LP) { size_t c = open_(p, N_COLUMNS); paren_run(p); close_(p, c); }
-		while (!p->err && kw(p, 0) != K_as && !at_end(p)) bump(p, R_KEYWORD);
+		header_options(p);
 		need_kw(p, K_as);
 		query(p);
 		if (kw(p, 0) == K_with && kw(p, 1) == K_check) { bump(p, R_KEYWORD); bump(p, R_KEYWORD); bump(p, R_KEYWORD); }
@@ -2125,6 +2153,7 @@ static void routine_proc(P *p)
 	if (eat_kw(p, K_or)) { if (word_is(p, 0, "replace")) bump(p, R_KEYWORD); else need_kw(p, K_alter); }
 	int what = kw(p, 0);
 	bump(p, R_KEYWORD);
+	if (!name_kind(kind(p, 0)) && kind(p, 0) != T_DOT) { fail(p); close_(p, n); return; }   /* no name (an SSMS template's <Name, type, value>): kept as written */
 	dotted(p, R_NAME);
 	if (what == K_view) {
 		if (kind(p, 0) == T_LP) { size_t c = open_(p, N_COLUMNS); paren_run(p); close_(p, c); }
