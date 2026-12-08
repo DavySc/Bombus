@@ -363,6 +363,8 @@ static void test_checker(void)
 	formats(0, "create procedure <Procedure_Name, sysname, ProcedureName> as select 1\n", "create procedure <Procedure_Name, sysname, ProcedureName> as select 1\n", "an SSMS template header: kept as written");
 	formats(0, "create procedure dbo.P with execute as owner, recompile as select Abc,B from Tbl\n", "create procedure dbo.P with execute as owner, recompile as select Abc, B from Tbl\n", "with execute as owner in a header");
 	formats(0, "set MyCol = 2\nselect Abc,B from Tbl\n", "set MyCol = 2\nselect Abc, B from Tbl\n", "set Name = x: kept as written");
+	/* the verifier: a MixedCase word the style does not know is a name, whatever role the parser gave it */
+	formats(0, "SET NOCOUNT ON MyThing\nset language Us_English\n", "set nocount on MyThing\nset language Us_English\n", "a MixedCase word in a set option keeps its case");
 	formats(BM_OPT_DB2, "set schema MyLib\nset path = MyLib, QSYS2\n", "set schema MyLib\nset path = MyLib, QSYS2\n", "Db2 set schema/path: names as typed");
 	/* a SET option ending in ON, no `;`: the next statement is formatted, not swallowed */
 	formats(0, "set nocount on\nselect A.Foo, B.Bar FROM Tbl A where A.x=1\n", "set nocount on\nselect A.Foo, B.Bar from Tbl A where A.x = 1\n", "set nocount on, no semicolon, the next statement is formatted");

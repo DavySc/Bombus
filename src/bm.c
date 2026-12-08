@@ -212,8 +212,13 @@ static int same_token(const Bm *m, size_t i, const Bm *v, size_t o)
 	int may = 0;
 	if (a->kind == T_VAR) may = an > 1 && as[1] == '@';
 	else if (a->kind == T_WORD) {
-		may = a->role == R_KEYWORD || bm_known_in(bm_word(as, an), m->opts & BM_OPT_DIALECT) || bm_builtin_function(as, an) || bm_builtin_type_in(as, an, m->opts & BM_OPT_DIALECT);
-		if (!may && !(i && m->t[i - 1].kind == T_DOT) && !(i + 1 < m->nt && m->t[i + 1].kind == T_DOT))
+		/* a MixedCase word is a name unless it is a word the style knows: the parser's role alone (a name it labelled a
+		   keyword) does not allow changing it; all lower case or all capitals does */
+		int up = 0, lo = 0;
+		for (size_t k = 0; k < an; k++) { if (as[k] >= 'A' && as[k] <= 'Z') up = 1; else if (as[k] >= 'a' && as[k] <= 'z') lo = 1; }
+		int known = bm_known_in(bm_word(as, an), m->opts & BM_OPT_DIALECT) || bm_builtin_function(as, an) || bm_builtin_type_in(as, an, m->opts & BM_OPT_DIALECT);
+		may = known || (!(up && lo) && a->role == R_KEYWORD);
+		if (!may && !(up && lo) && !(i && m->t[i - 1].kind == T_DOT) && !(i + 1 < m->nt && m->t[i + 1].kind == T_DOT))
 			for (size_t p = 0; p < m->nn && !may; p++)
 				may = m->n[p].kind == N_SET_OPTION && m->n[p].a <= i && i < m->n[p].z;
 	}

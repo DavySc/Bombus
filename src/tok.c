@@ -94,7 +94,12 @@ int bm_case_rule(const Bm *m, const Facts *f, size_t i, const char **why)
 		   elsewhere in a generic statement (DDL) a word may be a name */
 		if (!(f->tf[i] & TF_SET_OPTION) || (f->tf[i] & TF_IDENT_NEXT) || after_dot || before_dot) return 0;
 		if (i && is_op(m, i - 1, "=")) return 0;
-		if ((m->opts & BM_OPT_DIALECT) && !bm_known_in(bm_word(s, n), m->opts & BM_OPT_DIALECT)) return 0;   /* Db2, PostgreSQL: a name (set schema MyLib, set path = MyLib) as typed */
+		{   /* a name as typed (set schema MyLib, a collation name): Db2, PostgreSQL any unknown word; T-SQL a MixedCase one */
+			int lo = 0;
+			for (size_t k = 0; k < n; k++) if (s[k] >= 'a' && s[k] <= 'z') lo = 1;
+			int known = bm_known_in(bm_word(s, n), m->opts & BM_OPT_DIALECT) || bm_builtin_function(s, n) || bm_builtin_type_in(s, n, m->opts & BM_OPT_DIALECT);
+			if (!known && ((m->opts & BM_OPT_DIALECT) || lo)) return 0;
+		}
 		return *why = "a SET option in capitals", BM_CASE;
 	}
 	if (i && tkw(m, i - 1) == K_collate) return 0;   /* a collation name keeps its case */
