@@ -91,7 +91,7 @@ typedef struct {
 } BmOptions;
 #define BM_OPTIONS_INIT { .size = sizeof(BmOptions) }
 
-/* "0.5.3": the library's version */
+/* "0.5.4": the library's version */
 BM_API const char *bm_version(void);
 
 typedef struct {
