@@ -366,6 +366,8 @@ static void test_checker(void)
 	/* the verifier: a MixedCase word the style does not know is a name, whatever role the parser gave it */
 	formats(0, "SET NOCOUNT ON MyThing\nset language Us_English\n", "set nocount on MyThing\nset language Us_English\n", "a MixedCase word in a set option keeps its case");
 	formats(BM_OPT_PG, "SET statement_timeout = 0;\nset search_path = foo, Bar;\nset TimeZone = 'UTC';\nselect Abc,B from Tbl;\n", "set statement_timeout = 0;\nset search_path = foo, Bar;\nset TimeZone = 'UTC';\nselect Abc, B from Tbl;\n", "PostgreSQL set name = value parses");
+	formats(BM_OPT_PG, "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;\nSET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY;\nSET search_path TO Foo, BAR;\n", "set transaction isolation level serializable;\nset session characteristics as transaction read only;\nset search_path to Foo, BAR;\n", "PostgreSQL set: option words recased whole, names as typed");
+	formats(BM_OPT_DB2, "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;\nSET CURRENT SCHEMA = MyLib;\n", "set transaction isolation level serializable;\nset current schema = MyLib;\n", "Db2 set: option words recased whole, names as typed");
 	formats(BM_OPT_DB2, "set schema MyLib\nset path = MyLib, QSYS2\n", "set schema MyLib\nset path = MyLib, QSYS2\n", "Db2 set schema/path: names as typed");
 	/* a SET option ending in ON, no `;`: the next statement is formatted, not swallowed */
 	formats(0, "set nocount on\nselect A.Foo, B.Bar FROM Tbl A where A.x=1\n", "set nocount on\nselect A.Foo, B.Bar from Tbl A where A.x = 1\n", "set nocount on, no semicolon, the next statement is formatted");

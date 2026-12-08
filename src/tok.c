@@ -8,6 +8,13 @@ static int is_comment_kind(int k) { return k == T_LCOMMENT || k == T_BCOMMENT; }
 static int has_upper(const char *s, size_t n) { for (size_t i = 0; i < n; i++) if (s[i] >= 'A' && s[i] <= 'Z') return 1; return 0; }
 static size_t tlen(const Bm *m, size_t t) { return m->t[t].e - m->t[t].s; }
 static int tkw(const Bm *m, size_t t) { return t < m->nt && m->t[t].kind == T_WORD ? m->t[t].kw : 0; }
+/* s[0..n) is the lowercase word w, in any case */
+static int ieq(const char *s, size_t n, const char *w)
+{
+	if (n != strlen(w)) return 0;
+	for (size_t k = 0; k < n; k++) if ((s[k] | 32) != w[k]) return 0;
+	return 1;
+}
 static int is_op(const Bm *m, size_t t, const char *op) { return m->t[t].kind == T_OP && tlen(m, t) == strlen(op) && !memcmp(m->src + m->t[t].s, op, tlen(m, t)); }
 /* token t is the word w (lowercase), any case */
 static int is_word(const Bm *m, size_t t, const char *w)
@@ -94,11 +101,19 @@ int bm_case_rule(const Bm *m, const Facts *f, size_t i, const char **why)
 		   elsewhere in a generic statement (DDL) a word may be a name */
 		if (!(f->tf[i] & TF_SET_OPTION) || (f->tf[i] & TF_IDENT_NEXT) || after_dot || before_dot) return 0;
 		if (i && is_op(m, i - 1, "=")) return 0;
-		{   /* a name as typed (set schema MyLib, a collation name): Db2, PostgreSQL any unknown word; T-SQL a MixedCase one */
-			int lo = 0;
+		{   /* a name as typed (set schema MyLib, a collation name): any MixedCase word the style does not know; in Db2 and
+			   PostgreSQL also an unknown word after `schema`, `path`, `to` or a comma (SET PATH = a, QSYS2). The option words
+			   (ISOLATION LEVEL SERIALIZABLE, SESSION CHARACTERISTICS) are recased whole. */
+			int lo = 0, ctx = 0;
 			for (size_t k = 0; k < n; k++) if (s[k] >= 'a' && s[k] <= 'z') lo = 1;
+			if ((m->opts & BM_OPT_DIALECT) && i) {
+				const Tok *pt = &m->t[i - 1];
+				const char *ps = m->src + pt->s;
+				size_t pn = pt->e - pt->s;
+				ctx = pt->kind == T_COMMA || (pt->kind == T_WORD && (ieq(ps, pn, "schema") || ieq(ps, pn, "path") || ieq(ps, pn, "to")));
+			}
 			int known = bm_known_in(bm_word(s, n), m->opts & BM_OPT_DIALECT) || bm_builtin_function(s, n) || bm_builtin_type_in(s, n, m->opts & BM_OPT_DIALECT);
-			if (!known && ((m->opts & BM_OPT_DIALECT) || lo)) return 0;
+			if (!known && (lo || ctx)) return 0;
 		}
 		return *why = "a SET option in capitals", BM_CASE;
 	}
