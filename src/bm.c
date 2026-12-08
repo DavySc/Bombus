@@ -60,7 +60,7 @@ static void init(Bm *m, const char *src, size_t len, const BmOptions *o)
 /* the error a failed call reports */
 static int code(const Bm *m) { return m->bad ? BM_EINVAL : m->toobig ? BM_ETOOBIG : m->canceled ? BM_ECANCELED : BM_ENOMEM; }
 
-const char *bm_version(void) { return "0.5.1"; }
+const char *bm_version(void) { return "0.5.2"; }
 
 static void release(Bm *m, int keep_findings)
 {

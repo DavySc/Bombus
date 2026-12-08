@@ -53,6 +53,8 @@ static void test_parser(void)
 	parses(0, "grant\nexecute on p to u", 0, "grant, the privilege on the next line");
 	parses(0, "deny\nselect on t to u", 0, "deny, the privilege on the next line");
 	parses(0, "grant select,\ninsert on t to u", 0, "grant, a list over two lines");
+	/* a SET option ending in ON, no `;`: the next line is its own statement, formatted */
+	parses(0, "set nocount on\nselect 1", 0, "set nocount on, no semicolon, a statement on the next line");
 	parses(BM_OPT_PG, "create index concurrently\nif not exists ix on t (a)", 0, "create index concurrently, if not exists on the next line");
 	parses(BM_OPT_PG, "select 1 from t order by 1 nulls last", 0, "order by .. nulls last");
 	parses(BM_OPT_PG, "\\echo hi\nselect 1", 0, "a psql meta-command");
@@ -342,6 +344,8 @@ static void test_checker(void)
 	}
 	formats(0, base, base, "the base text");
 	formats(0, "insert into t (a, b,\n   c)\nvalues (1, 2, 3)\n", "insert into t (\n                  a,\n                  b,\n                  c)\nvalues (1, 2, 3)\n", "an insert column list over more lines: one column per line");
+	/* a SET option ending in ON, no `;`: the next statement is formatted, not swallowed */
+	formats(0, "set nocount on\nselect A.Foo, B.Bar FROM Tbl A where A.x=1\n", "set nocount on\nselect A.Foo, B.Bar from Tbl A where A.x = 1\n", "set nocount on, no semicolon, the next statement is formatted");
 	/* review regressions (2026-12-04) */
 	formats(0, "create table dbo.T (Id int, constraint FK_T foreign key (Id) references dbo.Parent (Id) on delete set NULL, Name varchar(10))\n",
 	        "create table dbo.T (Id int, constraint FK_T foreign key (Id) references dbo.Parent(Id) on delete set null, Name varchar(10))\n",

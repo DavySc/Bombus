@@ -291,9 +291,10 @@ static int own_clause(int first, int w)
 static int word_is_tok(P *p, size_t t, const char *s);
 /* the text so far cannot end a statement: it stops at a comma, or at a word that wants more (grant, create
    table, create index concurrently, ... on), so a statement word on the next line belongs to it */
-static int dangling(P *p)
+static int dangling(P *p, int first)
 {
 	if (!p->last) return 0;
+	if (first == K_set) return 0;   /* SET NOCOUNT ON, SET XACT_ABORT ON: `on` ends the option */
 	size_t t = p->last - 1;
 	if (p->m->t[t].kind == T_COMMA) return 1;
 	static const char *const w[] = { "grant", "deny", "revoke", "create", "alter", "drop", "table", "index", "concurrently", "unique", "clustered",
@@ -341,7 +342,7 @@ static void skip_rest(P *p, int stop_on_semi)
 		   mid-line (`if @x = 1 begin bad(1) return end`) */
 		if (!d && w == K_end && p->last) break;
 		if (!d && (w == K_end || w == K_else || (w == K_elseif && PROCEDURAL(p)) || (w == K_elsif && PG(p))
-		           || (stmt_start(p, 0) && !own_clause(first, w) && !open && !dangling(p)))
+		           || (stmt_start(p, 0) && !own_clause(first, w) && !open && !dangling(p, first)))
 		    && line_start(p, 0) && p->last) break;
 		if (!d && k == T_SEMI && !open) { if (stop_on_semi) bump(p, R_NONE); break; }
 		if (k == T_LP) d++;
