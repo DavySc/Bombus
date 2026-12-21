@@ -32,6 +32,8 @@ typedef struct {
 	uint8_t on_join, then;            /* on on its join's line; BMS_THEN_* */
 	uint8_t cond, cond_on;            /* BMS_COND_*: the and/or of a where, having or when; of an on */
 	uint8_t max_blank, blank_in_blocks;
+	uint8_t first_on_line;            /* a vertical list's first item on its keyword's line */
+	uint8_t infer;                    /* infer.c is asking: see there */
 	uint8_t vertical[BMS_L_EXEC + 1]; /* by BMS_L_*: 1: a list of two or more is always vertical; 2 (infer.c): report those that are */
 	int8_t delta[D_COUNT];
 	uint8_t sev[BM_RULE_COUNT];       /* BMS_OFF .. BMS_ERROR */
@@ -223,6 +225,8 @@ size_t bm_proc_closer(const Bm *m, size_t i);
    rule of token i: BM_CASE (lowercased by the printer), BM_CAPS (lint) or 0 */
 int bm_want_gap(const Bm *m, const Facts *f, const uint8_t *brk, size_t a, size_t b);
 int bm_case_rule(const Bm *m, const Facts *f, size_t i, const char **why);
+/* token i is a word of a window frame, which the parser leaves without a role: rows between unbounded preceding and current row */
+int bm_frame_word(const Bm *m, size_t i);
 /* the case BM_CASE wants: BMS_LOWER or BMS_UPPER (as *why says it) */
 int bm_case_target(const Bm *m, const Facts *f, size_t i);
 /* c in the case to (BMS_LOWER, BMS_UPPER; ASCII letters only) */

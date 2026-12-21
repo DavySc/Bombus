@@ -201,6 +201,36 @@ from t
 select count(*) from t
 ```
 
+### lists.first-item
+
+The first item of a select, group by or order by list over more lines: on a line of its own, or on the line of the keyword with the others under it.
+
+Values: `"own-line"`, `"same-line"`. Default: `"own-line"`.
+
+`lists.first-item = "own-line"` (the default):
+
+```sql
+select
+    a,
+    b
+from t
+group by a, b
+order by
+    a,
+    b
+```
+
+`lists.first-item = "same-line"`:
+
+```sql
+select a,
+       b
+from t
+group by a, b
+order by a,
+         b
+```
+
 ### joins.on
 
 In a query over more lines: a join's on on a line of its own, or on the line of its join.

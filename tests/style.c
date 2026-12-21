@@ -145,7 +145,7 @@ static const Case cases[] = {
 	  "SELECT TOP 1 a, count(*), cast(b AS int) FROM Foo WHERE b IS NULL ORDER BY a\nSET NOCOUNT ON\nIF @x = 1 RETURN\n" },
 	{ "keyword-case", "upper", NULL, 0,
 	  "select a, row_number() over (order by a rows between unbounded preceding and current row) from t with (nolock) where [select] = 1\n",
-	  "SELECT a, row_number() OVER (ORDER BY a rows BETWEEN unbounded preceding AND CURRENT row) FROM t WITH (nolock) WHERE [select] = 1\n" },
+	  "SELECT a, row_number() OVER (ORDER BY a ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM t WITH (nolock) WHERE [select] = 1\n" },
 	{ "keyword-case", "upper", NULL, BM_OPT_PG,
 	  "do $$\nbegin\n    for r in select a from t loop\n        n := n + 1;\n    end loop;\nend\n$$;\n",
 	  "DO $$\nBEGIN\n    FOR r IN SELECT a FROM t LOOP\n        n := n + 1;\n    END LOOP;\nEND\n$$;\n" },
@@ -206,6 +206,15 @@ static const Case cases[] = {
 	{ "lists.select", "vertical", NULL, BM_OPT_PG,
 	  "select a, b from t\n",
 	  "select\n    a,\n    b\nfrom t\n" },
+	{ "lists.first-item", "own-line", NULL, 0,
+	  "select a,\n       b\nfrom t\n",
+	  "select\n    a,\n    b\nfrom t\n" },
+	{ "lists.first-item", "same-line", NULL, 0,
+	  "select distinct top 3\n    a,\n    case when b = 1 then 2\n    else 3 end,\n    (select x,\n y from u) as z\nfrom t\ngroup by\n    a,\n    b\norder by a, b\n",
+	  "select distinct top 3 a,\n                      case\n                          when b = 1 then 2\n                          else 3\n                      end,\n                      (select x,\n                              y\n                       from u) as z\nfrom t\ngroup by a,\n         b\norder by a, b\n" },
+	{ "lists.first-item", "same-line", "comma=leading", 0,
+	  "select a,\n    b\nfrom t\norder by\n    a,\n    b\n",
+	  "select a\n     , b\nfrom t\norder by a\n       , b\n" },
 	{ "lists.group-by", "keep", NULL, 0,
 	  "select a from t group by a, b\nselect a from t group by a,\nb\n",
 	  "select a from t group by a, b\nselect a\nfrom t\ngroup by\n    a,\n    b\n" },
@@ -625,10 +634,10 @@ static void test_refused(void)
 	STYLE_IS(long_line, 39, "lint.long-limit"); STYLE_IS(long_line, 10001, "lint.long-limit");
 	STYLE_IS(tsql_target, 1, "tsql.target-version"); STYLE_IS(tsql_target, 2018, "tsql.target-version");
 	/* no byte of the struct is read without being checked */
-	for (size_t at = offsetof(BmStyle, preset); at < offsetof(BmStyle, tsql_target) + sizeof(unsigned short); at++) {
+	for (size_t at = offsetof(BmStyle, preset); at < sizeof(BmStyle); at++) {
 		BmStyle s = BM_STYLE_INIT;
 		((unsigned char *)&s)[at] = 0xFF;
-		if (at == offsetof(BmStyle, long_line) || (at >= offsetof(BmStyle, severity) + BMS_RULE_SLOTS && at < offsetof(BmStyle, long_line))) continue;   /* its low byte: 255 columns; padding */
+		if (at == offsetof(BmStyle, long_line) ) continue;   /* its low byte: 255 columns */
 		BmOptions b = options(0, &s);
 		CHECK(bm_options_check(&b, &e) == BM_EINVAL, "0xFF at byte %zu of BmStyle is taken", at);
 	}

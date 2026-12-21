@@ -87,6 +87,7 @@ enum { BMS_LOWER = 1, BMS_UPPER = 2, BMS_AS_WRITTEN = 3 };                   /* 
 enum { BMS_COMMA_TRAILING = 1, BMS_COMMA_LEADING = 2 };                      /* comma */
 enum { BMS_HANG = 1, BMS_AT_ITEM = 2 };                                      /* leading_comma */
 enum { BMS_LIST_KEEP = 1, BMS_LIST_VERTICAL = 2 };                           /* list_form[] */
+enum { BMS_FIRST_OWN_LINE = 1, BMS_FIRST_ON_LINE = 2 };                      /* first_item */
 enum { BMS_L_SELECT, BMS_L_GROUP_BY, BMS_L_ORDER_BY, BMS_L_DECLARE, BMS_L_SET, BMS_L_EXEC,
        BMS_L_SLOTS = 12 };                                                   /* list_form's index, with room to grow */
 enum { BMS_ON_OWN_LINE = 1, BMS_ON_JOIN_LINE = 2 };                          /* join_on */
@@ -113,10 +114,12 @@ typedef struct {
 	unsigned char blank_in_blocks;  /* BMS_BLANK_* */
 	unsigned char eol;              /* BMS_EOL_* */
 	unsigned char final_newline;    /* BMS_FINAL_* */
+	unsigned char first_item;       /* BMS_FIRST_* */
 	unsigned char list_form[BMS_L_SLOTS];     /* by BMS_L_*: BMS_LIST_* */
 	unsigned char severity[BMS_RULE_SLOTS];   /* by BM_* rule: BMS_OFF to BMS_ERROR (a layout rule: not BMS_OFF) */
 	unsigned short long_line;       /* 40 to 10000 columns */
 	unsigned short tsql_target;     /* 2016, 2017, 2019, 2022, 2025; 0: by BmOptions.today */
+	unsigned char reserved[2];      /* 0 (no padding: a later field here is refused, not ignored) */
 } BmStyle;
 #define BM_STYLE_INIT { .size = sizeof(BmStyle) }
 

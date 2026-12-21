@@ -193,6 +193,21 @@ static void set_cond(R *r, size_t op, size_t gt, int cond, const char *right)
 	}
 }
 
+/* the items (children of node i) of a list whose keyword is at token a: each one indent in; when the first stands on
+   the keyword's line and the style has it there, the others under it (infer.c: when the style does not, their
+   columns say nothing about the indent) */
+static void set_items(R *r, size_t i, int kind, size_t a, int slot)
+{
+	const Bm *m = r->m;
+	size_t first = i + 1 < m->n[i].end ? first_sig(m, i + 1) : SIZE_MAX;
+	int on_line = first != SIZE_MAX && first < m->nt && !r->brk[first] && (m->st.first_on_line || m->st.infer);
+	if (on_line && !m->st.first_on_line) return;
+	CHILDREN(ch, i) {
+		if (!on_line) set_node(r, ch, kind, a, D(slot));
+		else if (ch != i + 1) set_node(r, ch, REL_COL, first, 0, "an item of a list: under the first");
+	}
+}
+
 static void relations(R *r)
 {
 	Bm *m = r->m;
@@ -316,7 +331,7 @@ static void relations(R *r)
 		case N_SELECT:
 			CHILDREN(ch, i) {
 				int ck = m->n[ch].kind;
-				if (ck == N_LIST) CHILDREN(it, ch) set_node(r, it, REL_COL, a, D(D_SELECT_ITEM));
+				if (ck == N_LIST) set_items(r, ch, REL_COL, a, D_SELECT_ITEM);
 				if (ck == N_INTO || ck == N_FROM || ck == N_WHERE || ck == N_GROUP_BY || ck == N_HAVING || ck == N_WINDOW) set_node(r, ch, REL_COL, a, 0, "a clause under its select");
 			}
 			break;
@@ -324,11 +339,11 @@ static void relations(R *r)
 			uint32_t p = f->prev[i], par = f->parent[i];
 			if (p != UINT32_MAX && (m->n[p].kind == N_SELECT || m->n[p].kind == N_SETOP)) set(r, a, REL_COL, first_sig(m, p), 0, "order by under its select");
 			else if (par != UINT32_MAX && (m->n[par].kind == N_UPDATE || m->n[par].kind == N_DELETE)) set(r, a, REL_ACOL, first_sig(m, par), 0, "a clause under its statement");
-			if (k == N_ORDER_BY) CHILDREN(ch, i) set_node(r, ch, bk, a, D(D_ORDER_ITEM));
+			if (k == N_ORDER_BY) set_items(r, i, bk, a, D_ORDER_ITEM);
 			break;
 		}
 		case N_GROUP_BY:
-			CHILDREN(ch, i) set_node(r, ch, bk, a, D(D_GROUP_ITEM));
+			set_items(r, i, bk, a, D_GROUP_ITEM);
 			break;
 		case N_SETOP: {
 			size_t left = i + 1;

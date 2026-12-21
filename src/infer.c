@@ -29,6 +29,7 @@ static size_t cost(I *in, int vertical)
 	size_t c = 0;
 	if (in->err) return 0;
 	if (bm_style_resolve(&in->opt, &st, NULL)) return SIZE_MAX / 2;
+	st.infer = 1;
 	if (vertical >= 0) st.vertical[vertical] = 2;
 	for (int k = BM_LONG; k < BM_RULE_COUNT; k++) st.sev[k] = BMS_OFF;
 	for (size_t i = 0; i < in->n; i++) {
@@ -89,7 +90,7 @@ static size_t best_of(I *in, size_t i)
 
 /* the options judged by their findings, and those that only make sense together */
 static const char *const plain[] = {
-	"comma", "joins.on", "align.conditions", "align.join-conditions", "align.join-on", "align.nested-join", "align.routine-parameters", "align.declare",
+	"lists.first-item", "comma", "joins.on", "align.conditions", "align.join-conditions", "align.join-on", "align.nested-join", "align.routine-parameters", "align.declare",
 	"align.set", "align.leading-comma", "blank-lines.max", NULL
 };
 static const char *const blocks[][3] = {
@@ -155,15 +156,17 @@ static BmShown evidence(I *in, size_t i)
 	const char *t;
 	bm_style_get(&in->opt, i, cur, sizeof cur);
 	BmStyle had = in->s;
-	size_t c = cost(in, -1), next = SIZE_MAX;
+	size_t c = cost(in, -1), next = SIZE_MAX, preset = c;
 	for (size_t k = 0; (t = text(&o, k, v)) != NULL && !in->err; k++) {
 		if (!strcmp(t, cur)) continue;
 		in->s = had;
 		if (bm_style_set(&in->s, o.key, t, NULL)) continue;
 		size_t x = cost(in, -1);
 		if (x < next) next = x;
+		if (!strcmp(t, o.preset)) preset = x;
 	}
 	in->s = had;
+	if (next <= c && preset > c) next = preset;   /* another value fits as well, but the preset's does not */
 	return next > c ? (BmShown){ BM_SHOWN_YES, next - c, 0 } : (BmShown){ BM_SHOWN_NO, 0, 0 };
 }
 

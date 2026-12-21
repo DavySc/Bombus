@@ -75,6 +75,7 @@ static const Example examples[] = {
 	{ "type-case", "upper keep", NULL, SQL, "declare @a Int, @b varchar(10), @c dbo.MyType\n" },
 	{ "comma", "leading", NULL, SQL, "select a,\n    b,\n    f(c, d)\nfrom t\n" },
 	{ "lists.select", "vertical", NULL, SQL, "select a, b from t\nselect count(*) from t\n" },
+	{ "lists.first-item", "same-line", NULL, SQL, "select a,\n    b\nfrom t\ngroup by a, b\norder by\n    a,\n    b\n" },
 	{ "lists.group-by", "vertical", NULL, SQL, "select count(*)\nfrom t\ngroup by a, b\n" },
 	{ "lists.order-by", "vertical", NULL, SQL, "select row_number() over (order by a, b) as n\nfrom t\norder by a, b\n" },
 	{ "lists.declare", "vertical", NULL, SQL, "declare @a int, @b int\ndeclare @c int\n" },

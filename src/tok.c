@@ -98,6 +98,17 @@ static int set_option_word(const Bm *m, const Facts *f, size_t i, const char *s,
 	return bm_known_in(bm_word(s, n), m->opts & BM_OPT_DIALECT) || bm_builtin_function(s, n) || bm_builtin_type_in(s, n, m->opts & BM_OPT_DIALECT);
 }
 
+int bm_frame_word(const Bm *m, size_t i)
+{
+	const Tok *t = &m->t[i];
+	if (t->kind != T_WORD || t->role != R_NONE) return 0;
+	int num = i && m->t[i - 1].kind == T_NUMBER;
+	if (is_word(m, i, "rows") || is_word(m, i, "range") || is_word(m, i, "groups")) return is_word(m, i + 1, "between") || is_word(m, i + 1, "unbounded") || (is_word(m, i + 1, "current") && is_word(m, i + 2, "row"));
+	if (is_word(m, i, "unbounded")) return is_word(m, i + 1, "preceding") || is_word(m, i + 1, "following");
+	if (is_word(m, i, "preceding") || is_word(m, i, "following")) return num || (i && is_word(m, i - 1, "unbounded"));
+	return i && is_word(m, i, "row") && is_word(m, i - 1, "current");
+}
+
 /* the class of word token i, whose case the style decides (WC_*), or WC_NONE: a name, whose case is the author's;
    *why: what it is.  Told from the token's role and place, not from the case it is in (but for the MixedCase word
    above). */
@@ -111,6 +122,7 @@ static int word_class(const Bm *m, const Facts *f, size_t i, const char **why)
 	if (t->kind != T_WORD) return WC_NONE;
 	int r = t->role;
 	if (r == R_KEYWORD || (r == R_NONE && bm_reserved_in(t->kw, m->opts & BM_OPT_DIALECT))) return *why = "a keyword", WC_KEYWORD;
+	if (m->st.casing[WC_KEYWORD] == BMS_UPPER && f->mode[i] == MODE_CHECK && bm_frame_word(m, i)) return *why = "a keyword", WC_KEYWORD;   /* half in capitals else */
 	int after_dot = i && m->t[i - 1].kind == T_DOT, before_dot = i + 1 < m->nt && m->t[i + 1].kind == T_DOT;
 	if (f->mode[i] == MODE_GENERIC) return set_option_word(m, f, i, s, n, after_dot, before_dot) ? *why = "a SET option", WC_KEYWORD : WC_NONE;
 	if (i && tkw(m, i - 1) == K_collate) return WC_NONE;   /* a collation name keeps its case */
@@ -238,6 +250,8 @@ int bm_needs_final_eol(const Bm *m, const Facts *f)
 {
 	/* not after a region kept as written, and not after a string or comment that is never closed: the line break would be in it */
 	if (!m->st.final_newline || !m->nt || bm_kept_gap(m, f, m->nt) || m->t[m->nt - 1].kind == T_ERR) return 0;
+	char last = m->src[m->t[m->nt - 1].e - 1];
+	if (last == '\\' || last == '\r') return 0;   /* a binary constant that a line break would continue */
 	for (size_t j = m->t[m->nt - 1].e; j < m->len; j++) if (m->src[j] == '\n') return 0;
 	return 1;
 }

@@ -25,6 +25,7 @@
 			"type": "object", "additionalProperties": false,
 			"properties": {
 				"select": { "description": "a select list of two or more items: as the author wrote it, or always one item per line", "enum": ["keep", "vertical"], "default": "keep" },
+				"first-item": { "description": "the first item of a select, group by or order by list over more lines: on a line of its own, or on the line of the keyword with the others under it", "enum": ["own-line", "same-line"], "default": "own-line" },
 				"group-by": { "description": "a group by list, as lists.select", "enum": ["keep", "vertical"], "default": "keep" },
 				"order-by": { "description": "a query's order by list, as lists.select", "enum": ["keep", "vertical"], "default": "keep" },
 				"declare": { "description": "the variables of a declare, as lists.select", "enum": ["keep", "vertical"], "default": "keep" },
@@ -117,6 +118,7 @@
 						"type": "object", "additionalProperties": false,
 						"properties": {
 							"select": { "description": "a select list of two or more items: as the author wrote it, or always one item per line", "enum": ["keep", "vertical"], "default": "keep" },
+							"first-item": { "description": "the first item of a select, group by or order by list over more lines: on a line of its own, or on the line of the keyword with the others under it", "enum": ["own-line", "same-line"], "default": "own-line" },
 							"group-by": { "description": "a group by list, as lists.select", "enum": ["keep", "vertical"], "default": "keep" },
 							"order-by": { "description": "a query's order by list, as lists.select", "enum": ["keep", "vertical"], "default": "keep" },
 							"declare": { "description": "the variables of a declare, as lists.select", "enum": ["keep", "vertical"], "default": "keep" },

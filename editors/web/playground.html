@@ -880,6 +880,7 @@ const QUESTIONS = [
 	{ key: 'function-case', title: 'Built-in functions', values: ['lower', 'upper'], sql: 'select count(o.id), max(o.total), coalesce(o.status, \'new\')\nfrom orders o\n' },
 	{ key: 'type-case', title: 'Types', values: ['lower', 'upper'], sql: 'select cast(o.total as decimal(12, 2)), cast(o.id as varchar(10))\nfrom orders o\n' },
 	{ key: 'case.then', title: 'The then of a case', values: ['own-line', 'when-line'], sql: 'select\n    case\n        when o.total > 1000\n            then \'large\'\n        when o.total > 100\n            then \'normal\'\n        else \'small\'\n    end as size\nfrom orders o\n' },
+	{ key: 'lists.first-item', title: 'The first item of a list', values: ['own-line', 'same-line'], sql: V },
 	{ key: 'lists.group-by', title: 'A short group by list', values: ['keep', 'vertical'], sql: 'select count(*)\nfrom orders o\ngroup by o.status, o.customer_id\n' },
 	{ key: 'lists.order-by', title: 'A short order by list', values: ['keep', 'vertical'], sql: 'select o.id\nfrom orders o\norder by o.status, o.created\n' },
 	{ key: 'lists.set', title: 'Assignments of an update', values: ['keep', 'vertical'], sql: 'update orders\nset status = \'closed\', total = 0\nwhere id = 1\n' },

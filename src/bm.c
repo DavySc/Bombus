@@ -224,6 +224,7 @@ static int same_token(const Bm *m, size_t i, const Bm *v, size_t o, size_t *set)
 	int up = 0, lo = 0;
 	for (size_t k = 0; k < an; k++) { if (as[k] >= 'A' && as[k] <= 'Z') up = 1; else if (as[k] >= 'a' && as[k] <= 'z') lo = 1; }
 	if (up && lo) return 0;
+	if (m->st.casing[WC_KEYWORD] == BMS_UPPER && bm_frame_word(m, i)) return 1;
 	if (a->role == R_KEYWORD && (m->st.casing[WC_KEYWORD] != BMS_UPPER || dialect || bm_context_word(as, an))) return 1;
 	if ((i && m->t[i - 1].kind == T_DOT) || (i + 1 < m->nt && m->t[i + 1].kind == T_DOT)) return 0;
 	while (*set < m->nn && !(m->n[*set].kind == N_SET_OPTION && m->n[*set].z > i)) ++*set;

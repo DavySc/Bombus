@@ -2,8 +2,8 @@
 
 Design only. Nothing in the repository was changed; this folder (`design/`) is untracked.
 Based on HEAD `fde8bb0` (version 0.5.4). Everything stated about current behaviour was read in the
-sources or run against a build of HEAD; the experiments are in section 0.3 and can be repeated with
-`design/prototype.patch`.
+sources or run against a build of HEAD; the experiments are in section 0.3 (their patch and samples are gone: the
+code and `tests/samples` replace them).
 
 Contents
 

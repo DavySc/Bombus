@@ -117,6 +117,17 @@ static int list_comma(const B *b, size_t c, size_t t)
 	const uint8_t *kind = b->l->rel->kind;
 	return t < b->m->nt && (kind[t] != REL_NONE || kind[c] != REL_NONE);
 }
+/* the word at t is a name go that would stand alone on its line (or with a number): there it ends a batch */
+static int lone_go(const B *b, size_t t)
+{
+	const Bm *m = b->m;
+	const uint8_t *brk = b->l->brk;
+	const char *s = m->src + m->t[t].s;
+	if ((m->opts & BM_OPT_DIALECT) == BM_OPT_PG || m->t[t].kind != T_WORD || tlen(m, t) != 2 || (s[0] | 32) != 'g' || (s[1] | 32) != 'o') return 0;
+	size_t n = t + 1;
+	if (n < m->nt && !brk[n] && m->t[n].kind == T_NUMBER) n++;
+	return n >= m->nt || brk[n] || m->t[n].kind == T_LCOMMENT;
+}
 /* t starts a line; with leading commas, the comma before it does */
 static void need_line(B *b, size_t t, const char *why)
 {
@@ -125,7 +136,7 @@ static void need_line(B *b, size_t t, const char *why)
 		size_t c = prev_sig(b->m, t);
 		if (c != SIZE_MAX && b->m->t[c].kind == T_COMMA && can_lead(b, c, t)) { if (on_new_line(b, t)) return; t = c; }   /* after the comma: V_LEAD moves the break */
 	}
-	if (b->f->mode[t] == MODE_CHECK && !on_new_line(b, t) && !fixed_break(b, t)) verdict(b, t, V_BREAK, why);
+	if (b->f->mode[t] == MODE_CHECK && !on_new_line(b, t) && !fixed_break(b, t) && !lone_go(b, t)) verdict(b, t, V_BREAK, why);
 }
 /* a list over more lines: the item s after the comma p starts a line */
 static void need_item(B *b, size_t p, size_t s, const char *why)
@@ -283,6 +294,7 @@ static void uncalled_breaks(B *b)
 		}
 		/* a break after an and/or that starts its own line: the operand joins it */
 		if ((pw == K_and || pw == K_or) && b->op[p]) { verdict(b, t, V_JOIN, "a line break after and/or of a where/on: the and/or starts the line"); continue; }
+		if (lone_go(b, t)) { verdict(b, t, V_JOIN, "a name go alone on a line would end the batch: join the lines"); continue; }
 		if ((ok[t] & 1) || b->l->rel->kind[t] != REL_NONE) continue;
 		/* clause words the tree keeps inside a token run, and what follows then */
 		if (tw == K_then || tw == K_else || tw == K_end || tw == K_begin || tw == K_with || tw == K_for || tw == K_into) continue;
@@ -362,6 +374,7 @@ static void join_ons(B *b, size_t i)
 void bm_break_rules(Bm *m, const Layout *l, BmVerdict v, void *ctx)
 {
 	const Facts *f = l->f;
+	int same = m->st.first_on_line, one = same ? FIRST_ON_LINE : FIRST_ALONE;   /* where the first item of a select, group by or order by list goes */
 	B b = { m, l, f, NULL, NULL, NULL, NULL, v, ctx };
 	size_t lines = m->nt ? f->line[m->nt - 1] + 1 : 1;
 	b.pl = m->al.realloc(m->al.ctx, NULL, lines);
@@ -383,7 +396,7 @@ void bm_break_rules(Bm *m, const Layout *l, BmVerdict v, void *ctx)
 			int multi = spans_lines(&b, i);
 			CHILDREN(ch, i) {
 				int ck = m->n[ch].kind;
-				if (ck == N_LIST) list_breaks(&b, kw, ch, N_ITEM, FIRST_ALONE, "a vertical select list: select alone on its line", m->st.vertical[BMS_L_SELECT]);
+				if (ck == N_LIST) list_breaks(&b, kw, ch, N_ITEM, one, same ? "a vertical select list: the first item on the select line" : "a vertical select list: select alone on its line", m->st.vertical[BMS_L_SELECT]);
 				if (multi && (ck == N_INTO || ck == N_FROM || ck == N_WHERE || ck == N_GROUP_BY || ck == N_HAVING || ck == N_WINDOW))
 					need_line(&b, first_sig(m, ch), "a clause of a select over more lines: starts a line");
 				if (multi && ck == N_FROM) CHILDREN(j, ch) if (m->n[j].kind == N_JOIN) need_line(&b, first_sig(m, j), "a join of a select over more lines: starts a line");
@@ -394,11 +407,11 @@ void bm_break_rules(Bm *m, const Layout *l, BmVerdict v, void *ctx)
 		case N_JOIN:   /* a nested join */
 			if (spans_lines(&b, i)) CHILDREN(j, i) if (m->n[j].kind == N_JOIN) need_line(&b, first_sig(m, j), "a nested join over more lines: starts a line");
 			break;
-		case N_GROUP_BY: list_breaks(&b, kw, i, 0, FIRST_ALONE, "a vertical group by: group by alone on its line", m->st.vertical[BMS_L_GROUP_BY]); break;
+		case N_GROUP_BY: list_breaks(&b, kw, i, 0, one, same ? "a vertical group by: the first item on the group by line" : "a vertical group by: group by alone on its line", m->st.vertical[BMS_L_GROUP_BY]); break;
 		case N_ORDER_BY: {
 			uint32_t q = f->prev[i];   /* a query's, not that of over (..) or within group (..) */
 			int own = q != UINT32_MAX && (m->n[q].kind == N_SELECT || m->n[q].kind == N_SETOP);
-			list_breaks(&b, kw, i, 0, FIRST_ALONE, "a vertical order by: order by alone on its line", own && m->st.vertical[BMS_L_ORDER_BY]);
+			list_breaks(&b, kw, i, 0, one, same ? "a vertical order by: the first item on the order by line" : "a vertical order by: order by alone on its line", own && m->st.vertical[BMS_L_ORDER_BY]);
 			if (query_spans_lines(&b, i)) need_line(&b, kw, "order by of a query over more lines: starts a line");
 			break;
 		}
@@ -531,7 +544,7 @@ void bm_break_rules(Bm *m, const Layout *l, BmVerdict v, void *ctx)
 					if (fixed_break(&b, tt)) continue;
 					if (!searched) { if (nl) verdict(&b, tt, V_JOIN, "then of a simple case: on its when's line"); continue; }
 					if (own < 0) own = nl;
-					else if (nl != own) verdict(&b, tt, own ? V_BREAK : V_JOIN_CHOICE, set ? (own ? "then of a searched case: on its own line" : "then of a searched case: on its when's line") : own ? "then of a searched case: on its own line, as the first then of the case" : "then of a searched case: on its when's line, as the first then of the case");
+					else if (nl != own && f->mode[tt] == MODE_CHECK && !bm_kept_gap(m, f, tt)) verdict(&b, tt, own ? V_BREAK : V_JOIN_CHOICE, set ? (own ? "then of a searched case: on its own line" : "then of a searched case: on its when's line") : own ? "then of a searched case: on its own line, as the first then of the case" : "then of a searched case: on its when's line, as the first then of the case");
 				}
 			}
 			size_t e = last_sig(m, i);

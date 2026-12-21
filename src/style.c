@@ -11,6 +11,7 @@ static const char *const names_indent[] = { "space", "tab", NULL };
 static const char *const names_case[] = { "lower", "upper", "keep", NULL };
 static const char *const names_comma[] = { "trailing", "leading", NULL };
 static const char *const names_list[] = { "keep", "vertical", NULL };
+static const char *const names_first[] = { "own-line", "same-line", NULL };
 static const char *const names_on[] = { "own-line", "join-line", NULL };
 static const char *const names_then[] = { "keep", "own-line", "when-line", NULL };
 static const char *const names_cond[] = { "right", "indent", "under", NULL };
@@ -51,7 +52,8 @@ static const Rule rules[BM_RULE_COUNT] = {
 #include "rules.def"
 };
 #undef RULE
-_Static_assert(BM_RULE_COUNT <= BMS_RULE_SLOTS, "a severity slot for every rule");
+_Static_assert((int)BM_RULE_COUNT <= (int)BMS_RULE_SLOTS, "a severity slot for every rule");
+_Static_assert(offsetof(BmStyle, reserved) + 2 == sizeof(BmStyle), "no padding at the end of BmStyle");
 
 const BmDelta bm_deltas[D_COUNT] = {
 #define DELTA(slot, cols, follows, text, other) [slot] = { cols, DF_##follows, text, other },
@@ -132,6 +134,7 @@ static int read_style(const BmStyle *from, BmStyle *s, BmOptionsError *err)
 	memcpy(s, from, from->size < sizeof *s ? from->size : sizeof *s);
 	s->size = sizeof *s;
 	for (size_t i = 0; i < NOPTS; i++) if (!valid(&opts[i], field(s, &opts[i]))) return refuse(err, opts[i].key, "not a value this option takes");
+	if (s->reserved[0] || s->reserved[1]) return refuse(err, "style", "an option this version of the library does not know");
 	for (size_t i = BMS_L_EXEC + 1; i < BMS_L_SLOTS; i++) if (s->list_form[i]) return refuse(err, "lists", "a list this version of the library does not know");
 	for (size_t i = 0; i < BMS_RULE_SLOTS; i++)
 		if (s->severity[i] && (i >= BM_RULE_COUNT || rules[i].cls == PROBLEM || !rules[i].name)) return refuse(err, "lint", "a severity for a rule that has none to set");
@@ -153,6 +156,7 @@ int bm_style_resolve(const BmOptions *o, Style *st, BmOptionsError *err)
 	st->casing[WC_TYPE] = (uint8_t)VAL(type_case);
 	st->lead = VAL(comma) == BMS_COMMA_LEADING;
 	st->hang = VAL(leading_comma) == BMS_HANG ? 2 : 0;   /* the comma and its space */
+	st->first_on_line = VAL(first_item) == BMS_FIRST_ON_LINE;
 	st->on_join = VAL(join_on) == BMS_ON_JOIN_LINE;
 	st->then = (uint8_t)VAL(case_then);
 	st->cond = (uint8_t)VAL(conditions);

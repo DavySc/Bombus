@@ -205,6 +205,15 @@
               "default": "keep",
               "description": "A select list of two or more items: as the author wrote it, or always one item per line."
             },
+            "lists.first-item": {
+              "type": "string",
+              "enum": [
+                "own-line",
+                "same-line"
+              ],
+              "default": "own-line",
+              "description": "The first item of a select, group by or order by list over more lines: on a line of its own, or on the line of the keyword with the others under it."
+            },
             "lists.group-by": {
               "type": "string",
               "enum": [
