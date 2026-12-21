@@ -48,6 +48,8 @@ typedef struct {
 	int32_t *col;             /* per token: its column in the output */
 	char *o; size_t no, co;   /* the output */
 	const char *eol; size_t eol_n;
+	const char *wrote;        /* the first line break between tokens in the output, NULL: none yet */
+	int in_token;
 	size_t lead;              /* the line breaks before the first token, counted without the 255 limit */
 	int32_t cur;              /* the output's current column */
 	int32_t shift;            /* the kept range being written: how far its lines move */
@@ -164,6 +166,10 @@ static void put(P *p, const char *s, size_t n)
 	Bm *m = p->m;
 	if (!n) return;
 	if (!GROW(m, p->o, p->no + n, p->co)) return;
+	if (!p->wrote && !p->in_token) {
+		const char *nl = memchr(s, '\n', n);
+		if (nl) p->wrote = nl > s && nl[-1] == '\r' ? "\r\n" : "\n";
+	}
 	memcpy(p->o + p->no, s, n);
 	p->no += n;
 	p->cur = (int32_t)bm_col_after(s, n, (uint32_t)p->cur, m->st.tabw);
@@ -263,6 +269,7 @@ static void token(P *p, size_t t)
 	put(p, s, n);
 }
 
+static int blanks(const char *s, size_t n) { for (size_t i = 0; i < n; i++) if (s[i] != ' ' && s[i] != '\t') return 0; return 1; }
 static void write_text(P *p)
 {
 	Bm *m = p->m;
@@ -277,7 +284,7 @@ static void write_text(P *p)
 		int skip = bm_kept_gap(m, &p->f, t), start = bm_kept_start(m, &p->f, t);
 		size_t ls = gs;   /* the start of t's input line, if the gap has a line break */
 		for (size_t j = ge; j-- > gs; ) if (s[j] == '\n') { ls = j + 1; break; }
-		if (skip && p->f.kept[t] && ls > gs && (p->shift || m->st.tabs)) {   /* a line in a kept range: moved with it (its indentation in the style's tabs even when it does not move) */
+		if (skip && p->f.kept[t] && ls > gs && (p->shift || (m->st.tabs && blanks(s + ls, ge - ls)))) {   /* a line in a kept range: moved with it (its indentation in the style's tabs even when it does not move) */
 			put(p, s + gs, ls - gs);
 			indent(p, (int32_t)p->f.col[t] + p->shift);
 		} else if (skip) put(p, s + gs, ge - gs);
@@ -305,7 +312,9 @@ static void write_text(P *p)
 			size_t q = lf;
 			p->shift = p->col[q] - (int32_t)p->f.col[q];
 		}
+		p->in_token = 1;
 		token(p, t);
+		p->in_token = 0;
 	}
 	/* after the last token: its line breaks, without whitespace */
 	size_t gs = m->nt ? m->t[m->nt - 1].e : bom;
@@ -313,8 +322,7 @@ static void write_text(P *p)
 	else for (size_t j = gs; j < m->len; j++) if (s[j] == '\n') put(p, p->eol, p->eol_n);
 	if (bm_needs_final_eol(m, &p->f)) {
 		/* the line break the result has first: that of a mixed text's first line may have gone with a join */
-		const char *nl = m->eol || !p->no ? NULL : memchr(p->o, '\n', p->no);
-		if (nl) p->eol = nl > p->o && nl[-1] == '\r' ? "\r\n" : "\n", p->eol_n = strlen(p->eol);
+		if (!m->eol && p->wrote) p->eol = p->wrote, p->eol_n = strlen(p->eol);
 		put(p, p->eol, p->eol_n);
 	}
 }

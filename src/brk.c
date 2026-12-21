@@ -103,11 +103,6 @@ static int fixed_break(const B *b, size_t t)
 	for (size_t k = p == SIZE_MAX ? 0 : p + 1; k < t; k++) if (m->t[k].kind == T_LCOMMENT || (b->f->tf[k] & TF_MULTI)) return 1;
 	return b->pl[b->f->line[t]] || (p != SIZE_MAX && b->pl[b->f->line[p]]);
 }
-static void need_line(B *b, size_t t, const char *why)
-{
-	if (t < b->m->nt && b->f->mode[t] == MODE_CHECK && !on_new_line(b, t) && !fixed_break(b, t)) verdict(b, t, V_BREAK, why);
-}
-
 /* ---- leading commas (Style.lead) ---- */
 
 /* t, the item after the comma c, can start its line with the comma: nothing between or before them has to stay a line's end */
@@ -122,16 +117,20 @@ static int list_comma(const B *b, size_t c, size_t t)
 	const uint8_t *kind = b->l->rel->kind;
 	return t < b->m->nt && (kind[t] != REL_NONE || kind[c] != REL_NONE);
 }
-/* a list over more lines: the item s after the comma p starts a line, or its comma does */
+/* t starts a line; with leading commas, the comma before it does */
+static void need_line(B *b, size_t t, const char *why)
+{
+	if (t >= b->m->nt) return;
+	if (b->m->st.lead) {
+		size_t c = prev_sig(b->m, t);
+		if (c != SIZE_MAX && b->m->t[c].kind == T_COMMA && can_lead(b, c, t)) { if (on_new_line(b, t)) return; t = c; }   /* after the comma: V_LEAD moves the break */
+	}
+	if (b->f->mode[t] == MODE_CHECK && !on_new_line(b, t) && !fixed_break(b, t)) verdict(b, t, V_BREAK, why);
+}
+/* a list over more lines: the item s after the comma p starts a line */
 static void need_item(B *b, size_t p, size_t s, const char *why)
 {
-	const Bm *m = b->m;
-	int comma = p != SIZE_MAX && m->t[p].kind == T_COMMA;
-	if (comma && m->st.lead && can_lead(b, p, s)) {
-		if (!on_new_line(b, p) && !on_new_line(b, s)) need_line(b, p, why);
-		return;
-	}
-	if (comma && on_new_line(b, p)) return;   /* a leading comma: moved first */
+	if (p != SIZE_MAX && b->m->t[p].kind == T_COMMA && on_new_line(b, p) && !(b->m->st.lead && can_lead(b, p, s))) return;   /* a leading comma: moved first */
 	need_line(b, s, why);
 }
 
@@ -164,7 +163,7 @@ void bm_blank_rules(Bm *m, const Layout *l, BmVerdict v, void *ctx)
 		}
 		if (nested) continue;
 		for (uint32_t t = n->a + 1; t < n->z && t < m->nt; t++) {
-			if (f->mode[t] != MODE_CHECK || (f->tf[t] & TF_SETOP) || (f->tf[t - 1] & TF_SETOP)) continue;
+			if (f->mode[t] != MODE_CHECK || bm_kept_gap(m, f, t) || (f->tf[t] & TF_SETOP) || (f->tf[t - 1] & TF_SETOP)) continue;
 			if (l->nl[t] >= 2 && l->nl[t] <= most) v(ctx, t, V_NO_BLANK, "blank line inside a query");   /* more than the most: above */
 		}
 	}
