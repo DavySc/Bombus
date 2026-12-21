@@ -1,6 +1,8 @@
 // Bombus for VS Code: Format Document and Format Selection for SQL in the
 // Bombus code style, and bombus's findings as problems, by running the
 // bombus command: the one bundled in bin/ for this platform, or bombus.path.
+// The style comes from the bombus.toml bombus itself finds for the file; the
+// settings go under it (--default).
 // No dependencies, no build step.
 const vscode = require('vscode');
 const { spawn } = require('child_process');
@@ -24,13 +26,22 @@ function bundledOnce() {
 	return file;
 }
 
+// Windows looks for a bare program name in the working directory first, and that is a workspace folder
+// here: PATH alone decides which bombus runs
+function onPath(name) {
+	if (process.platform !== 'win32' || /[\\/]/.test(name)) return name;
+	for (const dir of (process.env.PATH || '').split(path.delimiter).filter(d => path.isAbsolute(d)))
+		for (const ext of ['', '.exe', '.com']) { const f = path.join(dir, name + ext); if (fs.statSync(f, { throwIfNoEntry: false })?.isFile()) return f; }
+	throw new Error(`${name} is not on PATH`);
+}
+
 // bombus.path when set, else the bundled one, else bombus on PATH
 // a path with a directory in it must be absolute: a relative one would resolve against whatever the
 // host's working directory is
 function command(cfg) {
 	const own = cfg.get('path');
-	if (own && /[\/]/.test(own) && !path.isAbsolute(own)) throw new Error('bombus.path must be an absolute path or a command name');
-	return own || bundled() || 'bombus';
+	if (own && /[\\/]/.test(own) && !path.isAbsolute(own)) throw new Error('bombus.path must be an absolute path or a command name');
+	return onPath(own || bundled() || 'bombus');
 }
 
 // ---- dialect per file ----
@@ -67,7 +78,7 @@ function showDialect() {
 	if (!ed || !handles(ed.document)) { item.hide(); return; }
 	const own = !!overrides()[ed.document.uri.toString()];
 	item.text = `$(database) ${DIALECTS[dialectOf(ed.document)]}${templateOf(ed.document) ? ' (template)' : ''}`;
-	item.tooltip = `Bombus SQL dialect${own ? ' (set for this file)' : ' (from settings)'}: click to change`;
+	item.tooltip = `Bombus SQL dialect${own ? ' (set for this file)' : ' (from settings; a bombus.toml can set another)'}: click to change`;
 	item.show();
 }
 
@@ -86,40 +97,141 @@ async function pickDialect() {
 	check(doc);
 }
 
-// runs bombus on text; resolves { code, out, err }
-const TIMEOUT_MS = 30000;
+// ---- the configuration of a file ----
+
+const SETTINGS = require('./package.json').contributes.configuration.properties;
+// value is one the setting's schema (an enum or an integer in a range) takes
+function valid(schema, value) {
+	return schema.enum ? schema.enum.includes(value) : Number.isInteger(value) && value >= schema.minimum && value <= schema.maximum;
+}
+
+// the style settings the user changed as KEY=VALUE of bombus.toml; what no option takes is left out and named in bad
+function styleSettings(cfg, bad) {
+	const out = [];
+	const add = (setting, known, prefix) => {
+		for (const [key, value] of Object.entries(cfg.get(setting) || {})) {
+			if (Object.prototype.hasOwnProperty.call(known, key) && valid(known[key], value)) out.push(`${prefix}${key}=${value}`);
+			else bad.push(`bombus.${setting}: ${key}`);
+		}
+	};
+	add('style', SETTINGS['bombus.style'].properties, '');
+	add('rules', SETTINGS['bombus.rules'].properties, 'lint.');
+	const limit = cfg.get('maxLineLength'), version = cfg.get('tsql.targetVersion');
+	if (limit !== undefined && limit !== null) { if (valid(SETTINGS['bombus.maxLineLength'], limit)) out.push(`lint.long-limit=${limit}`); else bad.push('bombus.maxLineLength'); }
+	if (version && version !== 'auto') { if (valid(SETTINGS['bombus.tsql.targetVersion'], version)) out.push(`tsql.target-version=${version}`); else bad.push('bombus.tsql.targetVersion'); }
+	return out;
+}
+
+const real = f => { try { return fs.realpathSync(f); } catch { return path.resolve(f); } };
+function inside(file, folder) {
+	const rel = path.relative(real(folder), real(file));
+	return !!rel && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
+}
+
+// the folder on disk the document belongs to; an untitled one: the first of the workspace
+function folderOf(doc) {
+	const all = (vscode.workspace.workspaceFolders || []).filter(f => f.uri.scheme === 'file');
+	const own = doc && doc.uri.scheme === 'file' && vscode.workspace.getWorkspaceFolder(doc.uri);
+	if (own) return own.uri.scheme === 'file' ? own.uri.fsPath : undefined;
+	return (!doc || doc.uri.scheme !== 'file') && all.length ? all[0].uri.fsPath : undefined;
+}
+
+// the dialect and template mode: picked for this file: over bombus.toml; from the settings: under it
+function modeArgs(doc) {
+	const cfg = vscode.workspace.getConfiguration('bombus', doc.uri), key = doc.uri.toString();
+	const dialect = overrides()[key], template = (state.get('templates') || {})[key], args = [];
+	if (dialect in DIALECTS) args.push('--dialect', dialect);
+	else if (cfg.get('dialect') in DIALECTS && cfg.get('dialect') !== 'tsql') args.push('--default', `dialect=${cfg.get('dialect')}`);
+	if (template !== undefined) args.push(...(template ? ['-t'] : ['--set', 'template=false']));
+	else if (cfg.get('template')) args.push('--default', 'template=true');
+	return args;
+}
+
+// what bombus is told about the document: { args, cwd }
+function configArgs(doc) {
+	const cfg = vscode.workspace.getConfiguration('bombus', doc.uri), folder = folderOf(doc), file = doc.uri.scheme === 'file' ? doc.uri.fsPath : undefined;
+	const args = modeArgs(doc), bad = [];
+	for (const s of styleSettings(cfg, bad)) args.push('--default', s);
+	// an untitled document outside any folder has no place to search from
+	if (cfg.get('config.enable') === false || (!folder && !file)) args.push('--no-config');
+	else {
+		const own = cfg.get('config.path');
+		if (own) {
+			const f = folder && path.resolve(folder, own);
+			if (f && inside(f, folder)) args.push('--config', f); else bad.push('bombus.config.path (not in the workspace folder)');
+		}
+		if (folder) args.push('--config-root', folder);
+	}
+	if (file) args.push('--stdin-filepath', file);
+	if (cfg.get('config.useEditorConfig') && (folder || file)) args.push('--editorconfig');
+	if (bad.length) configProblem(`these settings are ignored: ${bad.join(', ')}`);
+	return { args, cwd: file ? undefined : folder };
+}
+
+// an error in the configuration is said once, until the configuration changes
+let saidProblems = new Set();
+function configProblem(message) {
+	if (saidProblems.has(message)) return;
+	saidProblems.add(message);
+	const at = /^(.+?):(\d+):(\d+): config: /.exec(message);
+	const said = at && path.isAbsolute(at[1]) ? vscode.window.showErrorMessage(`Bombus: ${message}`, 'Open the file') : vscode.window.showErrorMessage(`Bombus: ${message}`);
+	if (at) Promise.resolve(said).then(async pick => {
+		if (!pick) return;
+		const p = new vscode.Position(+at[2] - 1, Math.max(0, +at[3] - 1));
+		await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(vscode.Uri.file(at[1])), { selection: new vscode.Range(p, p) });
+	}).catch(() => {});
+}
+// the line of bombus's messages that says the configuration is wrong (exit 2), or undefined
+function configError(r) { return r.code === 2 && !r.skipped ? r.err.split(/\r?\n/).find(s => /(^|[ :])config: /.test(s)) : undefined; }
+
+let recheck;
+function configChanged() {
+	saidProblems = new Set();
+	clearTimeout(recheck);
+	recheck = setTimeout(() => vscode.workspace.textDocuments.forEach(check), 100);
+}
+
+// runs bombus with args (an array: no shell sees them) and text on stdin; resolves { code, out, err }
+const TIMEOUT_MS = 30000, INFER_TIMEOUT_MS = 300000;
 const running = new Map();   // per document: the check in flight, which a newer check replaces
-function run(doc, args, text, key) {
-	const cfg = vscode.workspace.getConfiguration('bombus', doc.uri);
-	const dialect = cfg.get('dialect');
-	const max = cfg.get('maxFileSize');
-	if (max > 0 && Buffer.byteLength(text, 'utf8') > max) return Promise.resolve({ code: 2, out: '', err: `larger than bombus.maxFileSize (${max} bytes)`, skipped: true });
-	const all = [...(templateOf(doc) ? ['-t'] : []), ...(dialect && dialect !== 'tsql' ? ['--dialect', dialect] : []), ...args, '-'];
+function start(cfg, args, text, { key, cwd, timeout = TIMEOUT_MS, token } = {}) {
 	return new Promise((resolve, reject) => {
 		let p;
-		try { p = spawn(command(cfg), all, { windowsHide: true }); } catch (e) { reject(e); return; }
+		try { p = spawn(command(cfg), args, { windowsHide: true, cwd }); } catch (e) { reject(e); return; }
 		if (key) { const old = running.get(key); if (old) old.kill(); running.set(key, p); }
-		const timer = setTimeout(() => p.kill(), TIMEOUT_MS);
+		const timer = setTimeout(() => p.kill(), timeout);
+		if (token) token.onCancellationRequested(() => p.kill());
 		const out = [], err = [];
 		p.stdout.on('data', d => out.push(d));
 		p.stderr.on('data', d => err.push(d));
-		p.on('error', reject);
+		p.on('error', e => { clearTimeout(timer); reject(e); });
 		p.on('close', code => { clearTimeout(timer); if (key && running.get(key) === p) running.delete(key); resolve({ code, out: Buffer.concat(out).toString('utf8'), err: Buffer.concat(err).toString('utf8') }); });
 		p.stdin.on('error', () => {});   // bombus exited early: its status says why
 		p.stdin.end(Buffer.from(text, 'utf8'));
 	});
 }
+// runs bombus on the document's text
+async function run(doc, args, text, key) {
+	const cfg = vscode.workspace.getConfiguration('bombus', doc.uri), max = cfg.get('maxFileSize');
+	if (max > 0 && Buffer.byteLength(text, 'utf8') > max) return { code: 2, out: '', err: `larger than bombus.maxFileSize (${max} bytes)`, skipped: true };
+	const c = configArgs(doc);
+	return start(cfg, [...c.args, ...args, '-'], text, { key, cwd: c.cwd });
+}
 
 // one replace of the part of the document that differs from text, so the
-// cursor and the rest of the document stay put
-function minimalEdit(doc, text) {
-	const old = doc.getText();
-	if (old === text) return [];
+// cursor and the rest of the document stay put. VS Code writes every line end
+// of a document alike: another one (end-of-line) is an edit of its own
+function minimalEdit(doc, text, whole) {
+	const old = doc.getText(), edits = [];
+	const crlf = doc.eol === vscode.EndOfLine.CRLF, wants = text.includes('\n') ? text.includes('\r\n') : crlf;
+	if (wants !== crlf && whole) edits.push(vscode.TextEdit.setEndOfLine(wants ? vscode.EndOfLine.CRLF : vscode.EndOfLine.LF));
+	if (wants !== crlf) text = crlf ? text.replace(/\r?\n/g, '\r\n') : text.replace(/\r\n/g, '\n');
+	if (old === text) return edits;
 	let a = 0, z = 0;
 	while (a < old.length && a < text.length && old[a] === text[a]) a++;
 	while (z < old.length - a && z < text.length - a && old[old.length - 1 - z] === text[text.length - 1 - z]) z++;
 	const range = new vscode.Range(doc.positionAt(a), doc.positionAt(old.length - z));
-	return [vscode.TextEdit.replace(range, text.slice(a, text.length - z))];
+	return [...edits, vscode.TextEdit.replace(range, text.slice(a, text.length - z))];
 }
 
 async function format(doc, range) {
@@ -135,6 +247,8 @@ async function format(doc, range) {
 	// only 0 (formatted) and 1 (formatted, a statement kept) carry a result; a signal (null), 2, 3 or an
 	// empty result for a non-empty text must never replace the document
 	if (r.skipped) { vscode.window.setStatusBarMessage(`Bombus: ${r.err}; not formatted`, 5000); return []; }
+	const wrong = configError(r);
+	if (wrong) { configProblem(wrong); vscode.window.setStatusBarMessage('Bombus: not formatted: the configuration has an error', 5000); return []; }
 	if (r.code !== 0 && r.code !== 1) {
 		vscode.window.showErrorMessage(`Bombus: ${r.err.trim() || `bombus stopped (${r.code === null ? 'killed by a signal' : 'exit ' + r.code})`}`);
 		return [];
@@ -142,13 +256,21 @@ async function format(doc, range) {
 	if (text.length && !r.out.length) { vscode.window.showErrorMessage('Bombus: bombus returned no text; the document is unchanged'); return []; }
 	if (doc.getText() !== text) return [];   // changed while bombus ran
 	if (r.code === 1) vscode.window.setStatusBarMessage('Bombus: a statement was kept as written (see Problems)', 5000);
-	return minimalEdit(doc, r.out);
+	return minimalEdit(doc, r.out, !range);
 }
 
 // ---- findings ----
 
-const LINT = new Set(['long', 'caps', 'or', 'declare', 'columns', 'comment']);
-const ERROR = new Set(['parse', 'unclosed', 'encoding', 'format', 'depth']);
+// a finding of --json without a severity is information
+function severity(name) {
+	const S = vscode.DiagnosticSeverity;
+	return name === 'error' ? S.Error : name === 'warning' ? S.Warning : S.Information;
+}
+// worded as bombus prints it
+function wording(f) {
+	const m = f.rule === 'indent' && f.want >= 0 ? `indented ${f.have}, should be ${f.want}: ${f.message}` : f.rule === 'long' && f.have >= 0 ? `${f.message} (${f.have})` : f.message;
+	return f.fix ? `${m}; fix: ${f.fix}` : m;
+}
 
 // bombus's column counts code points; VS Code's counts UTF-16 units
 function character(line, col) {
@@ -179,20 +301,23 @@ async function check(doc) {
 	if (!handles(doc) || !cfg.get('diagnostics')) { diagnostics.delete(doc.uri); return; }
 	const version = doc.version;
 	let r;
-	try { r = await run(doc, ['--check', ...(cfg.get('lint') ? ['--lint'] : []), '--name', '-'], doc.getText(), doc.uri.toString()); }
+	try { r = await run(doc, ['--check', '--json', ...(cfg.get('lint') ? ['--lint'] : []), '--name', '-'], doc.getText(), doc.uri.toString()); }
 	catch (e) { reportOnce(e); return; }
 	if (doc.isClosed || doc.version !== version || r.code === null) return;
-	if (r.skipped) { diagnostics.delete(doc.uri); return; }
+	const wrong = configError(r);
+	if (wrong) configProblem(wrong);
+	if (wrong || r.skipped) { diagnostics.delete(doc.uri); return; }
 	const list = [];
 	for (const s of r.err.split(/\r?\n/)) {
-		const m = /^-:(\d+):(\d+): ([a-z]+): (.*)$/.exec(s);
-		if (!m || +m[1] > doc.lineCount) continue;
-		const line = doc.lineAt(+m[1] - 1), rule = m[3];
-		const at = new vscode.Position(line.lineNumber, character(line.text, +m[2]));
+		if (!s.startsWith('{')) continue;
+		let f;
+		try { f = JSON.parse(s); } catch { continue; }
+		if (!(f.line >= 1 && f.line <= doc.lineCount)) continue;
+		const line = doc.lineAt(f.line - 1);
+		const at = new vscode.Position(line.lineNumber, character(line.text, f.column));
 		const range = doc.getWordRangeAtPosition(at) || new vscode.Range(at, at.translate(0, 1));
-		const sev = ERROR.has(rule) ? vscode.DiagnosticSeverity.Error : LINT.has(rule) ? vscode.DiagnosticSeverity.Warning : vscode.DiagnosticSeverity.Information;
-		const d = new vscode.Diagnostic(range, m[4], sev);
-		d.source = 'bombus', d.code = rule;
+		const d = new vscode.Diagnostic(range, wording(f), severity(f.severity));
+		d.source = 'bombus', d.code = f.rule;
 		list.push(d);
 	}
 	diagnostics.set(doc.uri, list);
@@ -212,25 +337,151 @@ function forget(doc) {
 	running.delete(key);
 	diagnostics.delete(doc.uri);
 }
-function deactivate() { for (const t of timers.values()) clearTimeout(t); timers.clear(); for (const p of running.values()) p.kill(); running.clear(); }
+
+// ---- commands: a style from examples, the configuration in effect ----
+
+const SAVE = 'Save as bombus.toml in the workspace';
+const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+
+async function openText(content) {
+	const toml = (await vscode.languages.getLanguages()).includes('toml');
+	const doc = await vscode.workspace.openTextDocument({ language: toml ? 'toml' : 'plaintext', content });
+	await vscode.window.showTextDocument(doc);
+	return doc;
+}
+
+// never over a file that is there without asking; the text as it is by then, tweaks included
+async function save(doc, folder) {
+	const file = path.join(folder, 'bombus.toml');
+	let flag = 'wx';
+	if (fs.existsSync(file)) {
+		if (await vscode.window.showWarningMessage(`${file} exists. Replace it?`, { modal: true }, 'Replace') !== 'Replace') return;
+		flag = 'w';
+	}
+	try { await fs.promises.writeFile(file, doc.getText(), { flag }); }
+	catch (e) { vscode.window.showErrorMessage(`Bombus: cannot write ${file} (${e.message})`); return; }
+	configChanged();
+	await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(vscode.Uri.file(file)));
+}
+
+// runs --infer on text (or on files, relative to cwd) and shows what it finds; folder: where to offer to save it
+async function derive(cfg, mode, { text = '', files, cwd, folder, note = '' }) {
+	const args = [...mode, '--infer', '-q'], names = files || ['-'];
+	let toml, json;
+	try {
+		await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Bombus: deriving the style', cancellable: true }, async (_p, token) => {
+			const o = { cwd, timeout: INFER_TIMEOUT_MS, token };
+			toml = await start(cfg, [...args, ...names], text, o);
+			if (toml.code === 0) json = await start(cfg, [...args, '--json', ...names], text, o);
+		});
+	} catch (e) { vscode.window.showErrorMessage(`Bombus: cannot run bombus (${e.message}); set bombus.path`); return; }
+	if (toml.code === null || (json && json.code === null)) return;   // canceled
+	let stats;
+	try { stats = JSON.parse(json.out); } catch { /* below */ }
+	if (!stats) { const why = (json || toml).err.trim(); vscode.window.showErrorMessage(`Bombus: no style derived${why ? `: ${why}` : ''}`); return; }
+	const doc = await openText(toml.out);
+	const all = stats.presetFindings, left = stats.findings;
+	const said = !stats.tokens ? 'there is no SQL to derive a style from'
+		: !all ? 'the examples are in the Bombus style already'
+		: `the style explains ${Math.max(0, all - left)} of the ${plural(all, 'place')} where the examples differ from the Bombus style`;
+	const skipped = stats.skipped ? `; ${plural(stats.skipped, 'statement')} that ${stats.skipped === 1 ? 'does' : 'do'} not parse ${stats.skipped === 1 ? 'was' : 'were'} left out` : '';
+	const message = `Bombus: ${said}${skipped}${note}.`;
+	const pick = await (folder ? vscode.window.showInformationMessage(message, SAVE) : vscode.window.showInformationMessage(message));
+	if (pick === SAVE) await save(doc, folder);
+}
+
+async function deriveFromFile() {
+	const ed = vscode.window.activeTextEditor;
+	if (!ed) return;
+	const doc = ed.document, text = ed.selection && !ed.selection.isEmpty ? doc.getText(ed.selection) : doc.getText();
+	await derive(vscode.workspace.getConfiguration('bombus', doc.uri), await modeFor(doc), { text, folder: folderOf(doc) });
+}
+
+// the dialect and template mode bombus itself would take for the document, so that a style is not derived in the wrong one
+async function modeFor(doc) {
+	const c = configArgs(doc);
+	try {
+		const r = await start(vscode.workspace.getConfiguration('bombus', doc.uri), [...c.args, '--print-config', '--json'], '', { cwd: c.cwd });
+		const o = JSON.parse(r.out);
+		if (o.dialect in DIALECTS) return ['--no-config', '--dialect', o.dialect, ...(o.template ? ['-t'] : [])];
+	} catch { /* a wrong configuration: the editor's own */ }
+	return ['--no-config', '--dialect', dialectOf(doc), ...(templateOf(doc) ? ['-t'] : [])];
+}
+
+// the .sql files under dir, relative to it: at most 200 and 5 MB, and no longer a command line than Windows takes
+const MAX_FILES = 200, MAX_BYTES = 5e6, MAX_LINE = 24000;
+function sqlFiles(dir) {
+	const files = [];
+	let bytes = 0, length = 0, more = false;
+	const walk = rel => {
+		let entries;
+		try { entries = fs.readdirSync(path.join(dir, rel), { withFileTypes: true }); } catch { return; }
+		entries.sort((a, b) => a.name < b.name ? -1 : 1);
+		for (const e of entries) {
+			const name = path.join(rel, e.name);
+			if (e.isDirectory()) { if (!e.name.startsWith('.') && e.name !== 'node_modules') walk(name); }
+			else if (e.isFile() && /\.sql$/i.test(e.name)) {
+				let size;
+				try { size = fs.statSync(path.join(dir, name)).size; } catch { continue; }
+				if (files.length >= MAX_FILES || bytes + size > MAX_BYTES || length + name.length + 5 > MAX_LINE) { more = true; continue; }
+				bytes += size, length += name.length + 5;
+				files.push(`.${path.sep}${name}`);   // ./: a name that starts with - is no option
+			}
+			if (files.length >= MAX_FILES && more) return;
+		}
+	};
+	walk('');
+	return { files, more };
+}
+
+async function deriveFromFolder() {
+	const picked = await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false, openLabel: 'Derive style', title: 'A folder of well formatted SQL' });
+	if (!picked || !picked.length) return;
+	const uri = picked[0], dir = uri.fsPath, { files, more } = sqlFiles(dir);
+	if (!files.length) { vscode.window.showInformationMessage(`Bombus: no .sql files in ${dir}`); return; }
+	// a document of that folder, for its settings and its bombus.toml's dialect
+	const doc = { uri: vscode.Uri.file(path.join(dir, files[0])) }, own = vscode.workspace.getWorkspaceFolder(uri);
+	await derive(vscode.workspace.getConfiguration('bombus', uri), await modeFor(doc),
+		{ files, cwd: dir, folder: own && own.uri.scheme === 'file' ? own.uri.fsPath : folderOf(), note: more ? ` (from ${plural(files.length, 'file')}; the rest was left out)` : ` (from ${plural(files.length, 'file')})` });
+}
+
+async function showConfig() {
+	const ed = vscode.window.activeTextEditor;
+	if (!ed) return;
+	const doc = ed.document, c = configArgs(doc);
+	let r;
+	try { r = await start(vscode.workspace.getConfiguration('bombus', doc.uri), [...c.args, '--print-config'], '', { cwd: c.cwd }); }
+	catch (e) { vscode.window.showErrorMessage(`Bombus: cannot run bombus (${e.message}); set bombus.path`); return; }
+	if (r.code !== 0) { vscode.window.showErrorMessage(`Bombus: ${r.err.trim() || 'bombus stopped'}`); return; }
+	await openText(r.out);
+}
+
+function deactivate() { clearTimeout(recheck); for (const t of timers.values()) clearTimeout(t); timers.clear(); for (const p of running.values()) p.kill(); running.clear(); }
 
 function activate(context) {
 	state = context.workspaceState;
 	item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 90);
 	item.command = 'bombus.selectDialect';
+	const watchers = ['**/{bombus,.bombus}.toml', '**/.editorconfig'].map(g => vscode.workspace.createFileSystemWatcher(g));
+	for (const w of watchers) context.subscriptions.push(w, w.onDidChange(configChanged), w.onDidCreate(configChanged), w.onDidDelete(configChanged));
 	const sql = languages().flatMap(language => ['file', 'untitled'].map(scheme => ({ language, scheme })));
 	context.subscriptions.push(
 		diagnostics, item,
 		vscode.commands.registerCommand('bombus.selectDialect', pickDialect),
 		vscode.commands.registerCommand('bombus.toggleTemplate', toggleTemplate),
+		vscode.commands.registerCommand('bombus.deriveStyle', deriveFromFile),
+		vscode.commands.registerCommand('bombus.deriveStyleFromFolder', deriveFromFolder),
+		vscode.commands.registerCommand('bombus.showConfiguration', showConfig),
 		vscode.window.onDidChangeActiveTextEditor(showDialect),
 		vscode.languages.registerDocumentFormattingEditProvider(sql, { provideDocumentFormattingEdits: doc => format(doc) }),
 		vscode.languages.registerDocumentRangeFormattingEditProvider(sql, { provideDocumentRangeFormattingEdits: (doc, range) => format(doc, range) }),
 		vscode.workspace.onDidOpenTextDocument(check),
 		vscode.workspace.onDidSaveTextDocument(check),
+		// a configuration of another name (extends, bombus.config.path), or one outside the workspace folders
+		vscode.workspace.onDidSaveTextDocument(d => { if (/\.toml$/.test(d.uri.fsPath || '')) configChanged(); }),
 		vscode.workspace.onDidChangeTextDocument(e => { if (handles(e.document)) later(e.document); }),
 		vscode.workspace.onDidCloseTextDocument(forget),
-		vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('bombus')) { showDialect(); vscode.workspace.textDocuments.forEach(check); } }),
+		vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('bombus')) { showDialect(); configChanged(); } }),
 	);
 	showDialect();
 	vscode.workspace.textDocuments.forEach(check);

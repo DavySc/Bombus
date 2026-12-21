@@ -3,10 +3,12 @@
 #ifndef BM_TOOL_OPTS_H
 #define BM_TOOL_OPTS_H
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "bm.h"
 
 static BmStyle opts_style = BM_STYLE_INIT;
+static unsigned opts_tab;   /* BmOptions.tab_width: --set tab-width=N, no part of BmStyle */
 
 /* KEY=VALUE, or several with commas between; 0, or -1 with a message on stderr */
 static inline int opts_set(const char *arg)
@@ -20,6 +22,13 @@ static inline int opts_set(const char *arg)
 		if (m >= sizeof v) m = sizeof v - 1;
 		memcpy(v, arg, m), v[m] = 0, arg += m;
 		if (*arg == ',') arg++;
+		if (!strcmp(k, "tab-width")) {
+			char *end;
+			unsigned long tab = strtoul(v, &end, 10);
+			if (*end || end == v || tab > 16) { fprintf(stderr, "--set tab-width=%s: a whole number up to 16\n", v); return -1; }
+			opts_tab = (unsigned)tab;
+			continue;
+		}
 		const char *why;
 		if (bm_style_set(&opts_style, k, v, &why)) { fprintf(stderr, "--set %s=%s: %s\n", k, v, why); return -1; }
 	}
@@ -58,6 +67,7 @@ static inline const BmOptions *bm_opts_ring(unsigned bits, long today, const BmA
 	BmOptions *o = &ring[next++ & 15];
 	*o = bm_options_from_bits(bits);
 	o->today = today;
+	o->tab_width = opts_tab;
 	o->style = &opts_style;
 	if (al) o->alloc = *al;
 	return o;

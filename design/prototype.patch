@@ -1,0 +1,380 @@
+--- a/src/bm.h
++++ b/src/bm.h
+@@ -25,6 +25,7 @@
+ #define OPTT(bits, today) bm_opts_ring((bits), (today), NULL)
+ #define OPTTA(bits, today, al) bm_opts_ring((bits), (today), (al))
+ 
++extern int bm_iw, bm_upper, bm_tabs;
+ /* ---- tokens ---- */
+ enum {
+ 	T_WORD,      /* identifier or keyword, unquoted (also #temp and $action) */
+--- a/src/bm.c
++++ b/src/bm.c
+@@ -4,6 +4,7 @@
+ #include <time.h>
+ #include "bm.h"
+ 
++int bm_iw = 4, bm_upper, bm_tabs;
+ static void *std_realloc(void *ctx, void *p, size_t n)
+ {
+ 	(void)ctx;
+@@ -38,6 +39,7 @@
+ static void init(Bm *m, const char *src, size_t len, const BmOptions *o)
+ {
+ 	memset(m, 0, sizeof *m);
++	{ const char *e = getenv("BM_IW"); if (e) bm_iw = atoi(e); e = getenv("BM_UPPER"); if (e) bm_upper = atoi(e); e = getenv("BM_TABS"); if (e) bm_tabs = atoi(e); }
+ 	BmOptions lo = BM_OPTIONS_INIT;
+ 	if (o) {
+ 		if (o->size < sizeof(size_t) + sizeof(unsigned)) m->bad = 1;   /* not made with BM_OPTIONS_INIT */
+@@ -51,7 +53,7 @@
+ 	m->today = lo.today;
+ 	m->maxdepth = (int)(lo.max_nesting ? lo.max_nesting : DEFAULT_NESTING);
+ 	m->maxexp = lo.max_expansion ? lo.max_expansion : DEFAULT_EXPANSION;
+-	m->tab = lo.tab_width ? lo.tab_width : DEFAULT_TAB;
++	m->tab = bm_tabs ? (unsigned)bm_iw : lo.tab_width ? lo.tab_width : DEFAULT_TAB;
+ 	m->cancel = lo.cancel, m->cancel_ctx = lo.cancel_ctx;
+ 	m->user = lo.alloc.realloc ? lo.alloc : (BmAlloc){ std_realloc, NULL };
+ 	m->al = (BmAlloc){ guard_realloc, &m->user };
+@@ -224,8 +226,7 @@
+ 	}
+ 	if (!may) return 0;
+ 	for (size_t k = 0; k < an; k++) {
+-		char c = as[k] >= 'A' && as[k] <= 'Z' ? (char)(as[k] + 32) : as[k];
+-		if (bs[k] != as[k] && bs[k] != c) return 0;
++		if ((as[k] >= 'A' && as[k] <= 'Z' ? as[k] + 32 : as[k]) != (bs[k] >= 'A' && bs[k] <= 'Z' ? bs[k] + 32 : bs[k])) return 0;
+ 	}
+ 	return 1;
+ }
+--- a/src/tok.c
++++ b/src/tok.c
+@@ -5,7 +5,8 @@
+ #include "bm.h"
+ 
+ static int is_comment_kind(int k) { return k == T_LCOMMENT || k == T_BCOMMENT; }
+-static int has_upper(const char *s, size_t n) { for (size_t i = 0; i < n; i++) if (s[i] >= 'A' && s[i] <= 'Z') return 1; return 0; }
++static int has_upper0(const char *s, size_t n) { for (size_t i = 0; i < n; i++) if (s[i] >= 'A' && s[i] <= 'Z') return 1; return 0; }
++static int has_lower0(const char *s, size_t n) { for (size_t i = 0; i < n; i++) if (s[i] >= 'a' && s[i] <= 'z') return 1; return 0; }
+ static size_t tlen(const Bm *m, size_t t) { return m->t[t].e - m->t[t].s; }
+ static int tkw(const Bm *m, size_t t) { return t < m->nt && m->t[t].kind == T_WORD ? m->t[t].kw : 0; }
+ /* s[0..n) is the lowercase word w, in any case */
+@@ -77,14 +78,24 @@
+ 	return 1;
+ }
+ 
++static int case_rule0(const Bm *m, const Facts *f, size_t i, const char **why, int probe);
+ int bm_case_rule(const Bm *m, const Facts *f, size_t i, const char **why)
+ {
++	if (!bm_upper) return case_rule0(m, f, i, why, 0);
++	/* upper: the words the lower policy would recase were they in capitals, when they hold a lowercase letter; names: lint as before */
++	int r = case_rule0(m, f, i, why, 1);
++	const char *s = m->src + m->t[i].s; size_t n = tlen(m, i);
++	if (r == BM_CASE) return has_lower0(s, n) ? BM_CASE : 0;
++	return r && has_upper0(s, n) ? r : 0;
++}
++static int case_rule0(const Bm *m, const Facts *f, size_t i, const char **why, int probe)
++{
+ 	const Tok *t = &m->t[i];
+ 	int md = f->mode[i];
+ 	if (md == MODE_SKIP) return 0;
+ 	const char *s = m->src + t->s;
+ 	size_t n = tlen(m, i);
+-	if (!has_upper(s, n)) return 0;
++	if (!probe && !has_upper0(s, n)) return 0;
+ 	int after_dot = i && m->t[i - 1].kind == T_DOT, before_dot = i + 1 < m->nt && m->t[i + 1].kind == T_DOT;
+ 	if (t->kind == T_VAR) {
+ 		if (n > 1 && s[1] == '@') return *why = "a @@ function in capitals", BM_CASE;
+--- a/src/rel.c
++++ b/src/rel.c
+@@ -14,6 +14,7 @@
+    earlier one. */
+ #include <string.h>
+ #include "bm.h"
++#define IW bm_iw
+ 
+ typedef struct {
+ 	Bm *m;
+@@ -207,7 +208,7 @@
+ 			CHILDREN(ch, i) if (bm_is_stmt(m->n[ch].kind)) {
+ 				/* PostgreSQL: begin .. exception .. end, exception under its begin */
+ 				int exc = proc && m->n[ch].kind == N_CATCH && tkw(m, first_sig(m, ch)) == K_exception;
+-				set_node(r, ch, bk, a, exc ? 0 : 4, exc ? "exception under its begin" : in), after = m->n[ch].z;
++				set_node(r, ch, bk, a, exc ? 0 : IW, exc ? "exception under its begin" : in), after = m->n[ch].z;
+ 			}
+ 			if (proc && ow == K_repeat)
+ 				for (size_t t = after; t < n->z; t++) if (tkw(m, t) == K_until) { set(r, t, bk, a, 0, "until under its repeat"); break; }
+@@ -226,7 +227,7 @@
+ 					set_node(r, ch, bk, a, 0, ow == K_then ? "then under its if" : ow == K_do ? "do under its while or for" : "loop under its while or for");
+ 				} else if (nth == 1 && bm_is_stmt(ck)) {
+ 					int blk = ck == N_BLOCK || ck == N_TRY;
+-					set_node(r, ch, bk, a, blk ? 0 : 4, blk ? "begin under its if" : "the statement of an if: the if + 4");
++					set_node(r, ch, bk, a, blk ? 0 : IW, blk ? "begin under its if" : "the statement of an if: the if + 4");
+ 				}
+ 				if (ck == N_ELSE) {
+ 					int ew = tkw(m, first_sig(m, ch));
+@@ -249,18 +250,18 @@
+ 				if (proc) {   /* elseif .. then: then under the elseif; else: each statement at the else + 4 */
+ 					if (ck == N_BLOCK && (tkw(m, a) == K_elseif || tkw(m, a) == K_elsif || tkw(m, a) == K_when))
+ 						set_node(r, ch, bk, a, 0, tkw(m, a) == K_when ? "then under its when" : "then under its elseif");
+-					else set_node(r, ch, bk, a, 4, "a statement of an else: the else + 4");
++					else set_node(r, ch, bk, a, IW, "a statement of an else: the else + 4");
+ 					continue;
+ 				}
+ 				int blk = ck == N_BLOCK || ck == N_TRY || ck == N_IF;
+-				set_node(r, ch, bk, a, blk ? 0 : 4, blk ? "begin under its else" : "the statement of an else: the else + 4");
++				set_node(r, ch, bk, a, blk ? 0 : IW, blk ? "begin under its else" : "the statement of an else: the else + 4");
+ 				break;
+ 			}
+ 			break;
+ 		case N_HANDLER:
+ 			CHILDREN(ch, i) if (bm_is_stmt(m->n[ch].kind)) {
+ 				int blk = m->n[ch].kind == N_BLOCK;
+-				set_node(r, ch, bk, a, blk ? 0 : 4, blk ? "begin under its declare" : "the statement of a handler: its declare + 4");
++				set_node(r, ch, bk, a, blk ? 0 : IW, blk ? "begin under its declare" : "the statement of a handler: its declare + 4");
+ 			}
+ 			break;
+ 		case N_ROUTINE:
+@@ -287,7 +288,7 @@
+ 		case N_SELECT:
+ 			CHILDREN(ch, i) {
+ 				int ck = m->n[ch].kind;
+-				if (ck == N_LIST) CHILDREN(it, ch) set_node(r, it, REL_COL, a, 4, "a select item: its select + 4");
++				if (ck == N_LIST) CHILDREN(it, ch) set_node(r, it, REL_COL, a, IW, "a select item: its select + 4");
+ 				if (ck == N_INTO || ck == N_FROM || ck == N_WHERE || ck == N_GROUP_BY || ck == N_HAVING || ck == N_WINDOW) set_node(r, ch, REL_COL, a, 0, "a clause under its select");
+ 			}
+ 			break;
+@@ -295,11 +296,11 @@
+ 			uint32_t p = f->prev[i], par = f->parent[i];
+ 			if (p != UINT32_MAX && (m->n[p].kind == N_SELECT || m->n[p].kind == N_SETOP)) set(r, a, REL_COL, first_sig(m, p), 0, "order by under its select");
+ 			else if (par != UINT32_MAX && (m->n[par].kind == N_UPDATE || m->n[par].kind == N_DELETE)) set(r, a, REL_ACOL, first_sig(m, par), 0, "a clause under its statement");
+-			if (k == N_ORDER_BY) CHILDREN(ch, i) set_node(r, ch, bk, a, 4, "an order by item: its order by + 4");
++			if (k == N_ORDER_BY) CHILDREN(ch, i) set_node(r, ch, bk, a, IW, "an order by item: its order by + 4");
+ 			break;
+ 		}
+ 		case N_GROUP_BY:
+-			CHILDREN(ch, i) set_node(r, ch, bk, a, 4, "a group by item: its group by + 4");
++			CHILDREN(ch, i) set_node(r, ch, bk, a, IW, "a group by item: its group by + 4");
+ 			break;
+ 		case N_SETOP: {
+ 			size_t left = i + 1;
+@@ -339,7 +340,7 @@
+ 			break;
+ 		}
+ 		case N_CASE: {
+-			CHILDREN(ch, i) if (m->n[ch].kind == N_WHEN || m->n[ch].kind == N_CASE_ELSE) set_node(r, ch, bk, a, 4, "when/else: its case + 4");
++			CHILDREN(ch, i) if (m->n[ch].kind == N_WHEN || m->n[ch].kind == N_CASE_ELSE) set_node(r, ch, bk, a, IW, "when/else: its case + 4");
+ 			size_t e = n->z;
+ 			while (e > n->a && is_comment_kind(m->t[e - 1].kind)) e--;
+ 			if (e > n->a && tkw(m, e - 1) == K_end) set(r, e - 1, bk, a, 0, "end under its case");
+@@ -348,7 +349,7 @@
+ 		case N_WHEN: {
+ 			uint32_t p = f->parent[i];
+ 			if (p == UINT32_MAX || m->n[p].kind != N_CASE) break;
+-			CHILDREN(ch, i) if (m->n[ch].kind == N_THEN) set_node(r, ch, REL_ACOL, first_sig(m, p), 4, "then: its case + 4");
++			CHILDREN(ch, i) if (m->n[ch].kind == N_THEN) set_node(r, ch, REL_ACOL, first_sig(m, p), IW, "then: its case + 4");
+ 			break;
+ 		}
+ 		case N_SUBQUERY: case N_DERIVED: case N_PAREN: case N_COLUMNS: case N_ROW: {
+@@ -363,7 +364,7 @@
+ 			int32_t cd = 0;
+ 			int ck = eol ? andor_clause(r, i, a, &ca, &cd) : 0;
+ 			if (rp != SIZE_MAX) {
+-				if (ck) set(r, rp, ck, ca, cd + 4, "a ) starting a line after and/or ... (: under the query");
++				if (ck) set(r, rp, ck, ca, cd + IW, "a ) starting a line after and/or ... (: under the query");
+ 				else if (eol) set(r, rp, REL_LINE, a, 0, "a ) starting a line under the line of its (");
+ 				else set(r, rp, REL_COL, a, 0, "a ) starting a line under its (");
+ 			}
+@@ -371,9 +372,9 @@
+ 				size_t q = next_sig(m, a + 1);
+ 				int qk = tkw(m, q);
+ 				if (q < n->z && (qk == K_select || qk == K_with)) {
+-					if (ck) set(r, q, ck, ca, cd + 4, "a query after and/or ... (: its clause + 4");
+-					else if (eol) set(r, q, REL_LINE, a, 4, "a query after a ( ending its line: the line + 4");
+-					else set(r, q, REL_COL, a, 4, "a query after its ( alone: the ( + 4");
++					if (ck) set(r, q, ck, ca, cd + IW, "a query after and/or ... (: its clause + 4");
++					else if (eol) set(r, q, REL_LINE, a, IW, "a query after a ( ending its line: the line + 4");
++					else set(r, q, REL_COL, a, IW, "a query after its ( alone: the ( + 4");
+ 				}
+ 				/* hanging: the ( alone, under the clause that holds it */
+ 				uint32_t t = f->parent[i];
+@@ -382,7 +383,7 @@
+ 					if (cl != UINT32_MAX && (m->n[cl].kind == N_JOIN || m->n[cl].kind == N_FROM)) set(r, a, REL_COL, first_sig(m, cl), 0, "a hanging ( under its clause");
+ 				}
+ 			}
+-			if (k == N_ROW) CHILDREN(ch, i) if (first_sig(m, ch) != a) set_node(r, ch, REL_COL, a, 4, "a value in brackets: the ( + 4");
++			if (k == N_ROW) CHILDREN(ch, i) if (first_sig(m, ch) != a) set_node(r, ch, REL_COL, a, IW, "a value in brackets: the ( + 4");
+ 			if (k == N_COLUMNS) {   /* a token run: the item after ( or a comma */
+ 				int d = 0;
+ 				for (size_t t = a; t < n->z && t != rp; t++) {
+@@ -392,7 +393,7 @@
+ 					else if (d == 1 && !is_comment_kind(tk)) {
+ 						size_t pv = t - 1;
+ 						while (pv > a && is_comment_kind(m->t[pv].kind)) pv--;
+-						if (m->t[pv].kind == T_LP || m->t[pv].kind == T_COMMA) set(r, t, REL_COL, a, 4, "a column in brackets: the ( + 4");
++						if (m->t[pv].kind == T_LP || m->t[pv].kind == T_COMMA) set(r, t, REL_COL, a, IW, "a column in brackets: the ( + 4");
+ 					}
+ 				}
+ 			}
+@@ -404,7 +405,7 @@
+ 			   the first argument and the ) one step in) */
+ 			if (m->t[a].kind != T_LP || r->brk[a] || !bm_ends_line(m, r->brk, a)) break;
+ 			size_t rp = match_rp(m, a, n->z);
+-			CHILDREN(ch, i) set_node(r, ch, REL_LINE, a, 4, "an argument after a ( ending its line: the line + 4");
++			CHILDREN(ch, i) set_node(r, ch, REL_LINE, a, IW, "an argument after a ( ending its line: the line + 4");
+ 			if (rp != SIZE_MAX) set(r, rp, REL_LINE, a, 0, "a ) starting a line under the line of its (");
+ 			break;
+ 		}
+@@ -431,8 +432,8 @@
+ 			CHILDREN(ch, i) if (m->n[ch].kind == N_VAR_DECL) {
+ 				if (!nth++) {
+ 					alone = r->brk[first_sig(m, ch)] != 0;
+-					if (alone) set_node(r, ch, bk, a, 4, "a declared variable after declare alone: declare + 4");
+-				} else if (alone) set_node(r, ch, bk, a, 4, "a declared variable after declare alone: declare + 4");
++					if (alone) set_node(r, ch, bk, a, IW, "a declared variable after declare alone: declare + 4");
++				} else if (alone) set_node(r, ch, bk, a, IW, "a declared variable after declare alone: declare + 4");
+ 				else set_node(r, ch, bk, a, 8, "a declared variable under the first: declare + 8");
+ 			}
+ 			break;
+@@ -482,16 +483,16 @@
+ 			}
+ 			for (size_t t = n->a; t < n->z; t++) {
+ 				int w = tkw(m, t);
+-				if ((w == K_update || w == K_delete || w == K_insert) && t > n->a && tkw(m, t - 1) == K_then) { set(r, t, REL_COL, a, 4, "the action of a when: its when + 4"); break; }
++				if ((w == K_update || w == K_delete || w == K_insert) && t > n->a && tkw(m, t - 1) == K_then) { set(r, t, REL_COL, a, IW, "the action of a when: its when + 4"); break; }
+ 			}
+ 			CHILDREN(ch, i) {
+ 				int ck = m->n[ch].kind;
+-				if (ck == N_SET_LIST || ck == N_COLUMNS || ck == N_VALUES) set_node(r, ch, REL_COL, a, 4, "a part of a when's action: its when + 4");
++				if (ck == N_SET_LIST || ck == N_COLUMNS || ck == N_VALUES) set_node(r, ch, REL_COL, a, IW, "a part of a when's action: its when + 4");
+ 			}
+ 			break;
+ 		}
+ 		case N_EXEC:
+-			CHILDREN(ch, i) if (m->n[ch].kind == N_EXEC_ARG) set_node(r, ch, bk, a, 4, "an exec parameter: its exec + 4");
++			CHILDREN(ch, i) if (m->n[ch].kind == N_EXEC_ARG) set_node(r, ch, bk, a, IW, "an exec parameter: its exec + 4");
+ 			break;
+ 		}
+ 	}
+--- a/src/print.c
++++ b/src/print.c
+@@ -34,6 +34,7 @@
+    lines' boundaries, blank lines before the first and after the last token,
+    the final line break. A text with a lone CR is kept as written. */
+ #include <string.h>
++#include <stdlib.h>
+ #include "bm.h"
+ 
+ typedef struct { uint32_t t; uint8_t act; } Verdict;
+@@ -149,6 +150,12 @@
+ 	p->no += n;
+ 	p->cur = (int32_t)bm_col_after(s, n, (uint32_t)p->cur, m->tab);
+ }
++static void spaces(P *p, int32_t n);
++static void indent(P *p, int32_t n)
++{
++	if (bm_tabs) { static const char tb[] = "\t\t\t\t\t\t\t\t"; int32_t k = n / bm_iw; n -= k * bm_iw; while (k > 0) { int32_t j = k < 8 ? k : 8; put(p, tb, (size_t)j); k -= j; } }
++	spaces(p, n);
++}
+ static void spaces(P *p, int32_t n)
+ {
+ 	static const char sp[] = "                                ";
+@@ -163,6 +170,8 @@
+ {
+ 	const Bm *m = p->m;
+ 	size_t q = prev_sig(m, t);
++	/* tokens of t's own input line that moved to the line before (a leading comma): the line above is the one before them */
++	if (getenv("BM_WRAPFIX")) while (q != SIZE_MAX && p->f.line[q] == p->f.line[t] && !is_comment_kind(m->t[t].kind)) q = prev_sig(m, q);
+ 	if (q == SIZE_MAX) return (int32_t)p->f.col[t];
+ 	uint32_t line = p->f.line[q], c = p->f.col[t];
+ 	size_t r = q, first = q;
+@@ -227,7 +236,7 @@
+ 			char buf[128];
+ 			for (size_t i = 0; i < n; i += sizeof buf) {
+ 				size_t k = n - i < sizeof buf ? n - i : sizeof buf;
+-				for (size_t j = 0; j < k; j++) buf[j] = s[i + j] >= 'A' && s[i + j] <= 'Z' ? (char)(s[i + j] + 32) : s[i + j];
++				for (size_t j = 0; j < k; j++) buf[j] = bm_upper ? (s[i + j] >= 'a' && s[i + j] <= 'z' ? (char)(s[i + j] - 32) : s[i + j]) : s[i + j] >= 'A' && s[i + j] <= 'Z' ? (char)(s[i + j] + 32) : s[i + j];
+ 				put(p, buf, k);
+ 			}
+ 			return;
+@@ -252,14 +261,14 @@
+ 		for (size_t j = ge; j-- > gs; ) if (s[j] == '\n') { ls = j + 1; break; }
+ 		if (skip && p->f.kept[t] && ls > gs && p->shift) {   /* a line in a kept range: moved with it */
+ 			put(p, s + gs, ls - gs);
+-			spaces(p, (int32_t)p->f.col[t] + p->shift < 0 ? 0 : (int32_t)p->f.col[t] + p->shift);
++			indent(p, (int32_t)p->f.col[t] + p->shift < 0 ? 0 : (int32_t)p->f.col[t] + p->shift);
+ 		} else if (skip) put(p, s + gs, ge - gs);
+ 		else if (p->brk[t]) {
+ 			for (size_t k = 0, nl = t == 0 && p->nl[0] == 255 ? p->lead : p->nl[t]; k < nl; k++) put(p, p->eol, p->eol_n);
+ 			if (start) {
+ 				int32_t c = p->rel.kind[t] != REL_NONE ? bm_rel_col(m, &p->rel, p->brk, p->col, t) : (int32_t)p->f.col[t];
+-				spaces(p, c < 0 ? 0 : c);
+-			} else spaces(p, line_col(p, t));
++				indent(p, c < 0 ? 0 : c);
++			} else indent(p, line_col(p, t));
+ 		} else if (p->f.mode[t - 1] == MODE_CHECK || p->f.kept[t - 1]) {   /* also before a generic statement: `if @x = 1 set ...` */
+ 			int g = bm_want_gap(m, &p->f, p->brk, t - 1, t);
+ 			if (g < 0) {   /* either: as written, at most one space */
+--- a/src/check.c
++++ b/src/check.c
+@@ -96,7 +96,14 @@
+ 				size_t k = j;
+ 				if (k > gs && s[k - 1] == '\r') k--;
+ 				if (k > gs && (s[k - 1] == ' ' || s[k - 1] == '\t')) bm_finding_fix(m, k - 1, BM_WHITESPACE, "whitespace at the end of the line", "remove it", -1, -1);
+-			} else if (s[j] == '\t' && (!generic || j > lastnl)) bm_finding_fix(m, j, BM_WHITESPACE, "a tab", "indent and separate with spaces", -1, -1);   /* a generic statement keeps its gaps, not the indentation of its lines */
++			} else if (s[j] == '\t' && (!generic || j > lastnl) && !(bm_tabs && lastnl != SIZE_MAX && j > lastnl && i < m->nt)) bm_finding_fix(m, j, BM_WHITESPACE, "a tab", "indent and separate with spaces", -1, -1);
++		}
++		if (bm_tabs && i < m->nt && (lastnl != SIZE_MAX || i == 0) && end == ge) {   /* a line's indentation: tabs, then fewer than a tab of spaces */
++			size_t a = lastnl == SIZE_MAX ? gs : lastnl + 1, sp = 0; int bad = 0;
++			if (i == 0 && lastnl == SIZE_MAX && a + 3 <= ge && !memcmp(s + a, "\xEF\xBB\xBF", 3)) a += 3;
++			for (size_t j = a; j < ge; j++) { if (s[j] == ' ') sp++; else if (s[j] == '\t' && sp) bad = 1; }
++			if (i == 0 && lastnl == SIZE_MAX) for (size_t j = a; j < ge; j++) if (s[j] == '\t') bad = bad; 
++			if (bad || sp >= (size_t)bm_iw) bm_finding_fix(m, a, BM_WHITESPACE, "indentation not in tabs", "indent with tabs, align with fewer spaces than a tab", -1, -1);
+ 		}
+ 		if (i == m->nt) {   /* the end of the text without a line break after it */
+ 			size_t k = ge;
+--- a/tools/perturb.c
++++ b/tools/perturb.c
+@@ -155,7 +155,7 @@
+ enum { P_GAP = 1, P_INDENT = 2, P_TRAIL = 4, P_BLANK = 8, P_CASE = 16, P_EOL = 32 };
+ 
+ /* the output column after writing s[0, n) at column cur */
+-static int32_t advance(int32_t cur, const char *s, size_t n) { return (int32_t)bm_col_after(s, n, (uint32_t)cur, 4); }
++static int32_t advance(int32_t cur, const char *s, size_t n) { return (int32_t)bm_col_after(s, n, (uint32_t)cur, bm_tabs ? (unsigned)bm_iw : 4); }
+ 
+ /* the token a line starting with t continues, as the printer reads it: on the
+    line of the code before t, the one with the largest column not past t's, or
+@@ -228,7 +228,7 @@
+ 		} else {
+ 			int want = l->f.mode[t - 1] == MODE_CHECK && l->f.mode[t] == MODE_CHECK ? bm_want_gap(m, &l->f, l->brk, t - 1, t) : -1;
+ 			if ((kinds & P_GAP) && want == 1 && chance(20)) {
+-				if (rnd(3) == 0) put(o, "\t", 1), cur += 1;
++				if (rnd(3) == 0) { put(o, "\t", 1); cur = advance(cur, "\t", 1); }
+ 				else { int w = 2 + (int)rnd(2); spaces(o, w); cur += w; }
+ 			} else { put(o, s + gs, ge - gs); cur = advance(cur, s + gs, ge - gs); }
+ 		}
+@@ -239,7 +239,7 @@
+ 			if (k->kind == T_WORD && (k->role == R_KEYWORD || (k->role == R_FUNCTION && bm_builtin_function(s + k->s, k->e - k->s) && !(t && m->t[t - 1].kind == T_DOT)))) upper = 1;
+ 			if (k->kind == T_VAR && k->e - k->s > 2 && s[k->s + 1] == '@') upper = 1;
+ 		}
+-		if (upper) for (size_t b = k->s; b < k->e; b++) { char c = s[b]; put(o, &(char){ c >= 'a' && c <= 'z' ? (char)(c - 32) : c }, 1); }
++		if (upper) for (size_t b = k->s; b < k->e; b++) { char c = s[b]; put(o, &(char){ bm_upper ? (c >= 'A' && c <= 'Z' ? (char)(c + 32) : c) : c >= 'a' && c <= 'z' ? (char)(c - 32) : c }, 1); }
+ 		else put(o, s + k->s, k->e - k->s);
+ 		cur = advance(cur, s + k->s, k->e - k->s);
+ 		if ((kinds & P_TRAIL) && k->kind == T_LCOMMENT && l->f.mode[t] != MODE_SKIP && chance(20)) put(o, "  ", 2);
+@@ -327,7 +327,7 @@
+ {
+ 	size_t k = at;
+ 	while (k > base && (s[k - 1] == ' ' || s[k - 1] == '\t')) k--;
+-	return k == base || s[k - 1] == '\n' ? (long)bm_col_after(s + k, at - k, 0, 4) : -1;
++	return k == base || s[k - 1] == '\n' ? (long)bm_col_after(s + k, at - k, 0, bm_tabs ? (unsigned)bm_iw : 4) : -1;
+ }
+ /* the kept range in[is, ie) is o[os, oe) with only the whitespace that starts
+    its lines changed: every line moved by the same amount d (none before
+@@ -342,7 +342,7 @@
+ 			size_t ki = 0, kj = 0;
+ 			while (i + ki < ie && (in[i + ki] == ' ' || in[i + ki] == '\t')) ki++;
+ 			while (j + kj < oe && (o[j + kj] == ' ' || o[j + kj] == '\t')) kj++;
+-			long wi = (long)bm_col_after(in + i, ki, 0, 4), wj = (long)bm_col_after(o + j, kj, 0, 4);   /* columns: a tab is not one */
++			long wi = (long)bm_col_after(in + i, ki, 0, bm_tabs ? (unsigned)bm_iw : 4), wj = (long)bm_col_after(o + j, kj, 0, bm_tabs ? (unsigned)bm_iw : 4);   /* columns: a tab is not one */
+ 			int blank = i + ki == ie || in[i + ki] == '\r' || in[i + ki] == '\n';   /* whitespace only: as written */
+ 			if (blank && (ki != kj || memcmp(in + i, o + j, ki))) return 0;
+ 			if (!have && !blank && wj > 0) d = wj - wi, have = 1;

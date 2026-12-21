@@ -8,8 +8,10 @@
 //   const { edit, kept } = mf.format(text, { template: true });
 //   if (edit) text = text.slice(0, edit.start) + edit.text + text.slice(edit.end);
 //   for (const f of mf.check(text, { lint: true })) console.log(f.line, f.column, f.rule, f.message);
+//   const { style } = mf.infer([wellFormatted]);        // a style from examples
+//   mf.format(text, { style: { ...style, 'keyword-case': 'upper' } });
 //
-// format() and check() run synchronously on the calling thread.
+// format(), check() and infer() run synchronously on the calling thread.
 
 // wasm memory never shrinks: an instance that grew past this is dropped after
 // the call (the next call makes a new one), so one huge text does not keep
@@ -19,9 +21,9 @@ const MAX_MEMORY = 256 << 20;
 const OPT_TEMPLATE = 1, OPT_DB2 = 0x10, OPT_PG = 0x20;
 const DIALECTS = { tsql: 0, 't-sql': 0, mssql: 0, db2: OPT_DB2, pg: OPT_PG, postgresql: OPT_PG };
 
-// the severities the VS Code extension gives (editors/vscode/extension.js)
-const ERROR = new Set(['parse', 'unclosed', 'encoding', 'format', 'depth']);
-const WARNING = new Set(['long', 'caps', 'or', 'declare', 'columns', 'comment']);
+// by the library's numbers (BMS_*, BM_SHOWN_*; tools/wasm.c asserts them)
+const SEVERITY = [null, null, 'info', 'warning', 'error'];
+const HOW = ['no', 'guessed', 'shown', 'mixed'];
 
 function options(o = {}) {
 	const dialect = (o.dialect ?? 'tsql').toLowerCase();
@@ -104,6 +106,8 @@ export async function load(source) {
 				new DataView(memory.buffer).setBigUint64(at, BigInt(Date.now()) * BigInt(1000000), true);
 				return 0;
 			},
+			// the C library's allocator asks for it, depending on its version
+			random_get(at, n) { crypto.getRandomValues(new Uint8Array(memory.buffer, at, n)); return 0; },
 		};
 		const inst = new WebAssembly.Instance(module, { wasi_snapshot_preview1: wasi });
 		memory = inst.exports.memory;
@@ -146,6 +150,69 @@ export async function load(source) {
 		}
 	}
 
+	// s NUL-terminated in wasm memory, for the caller to free
+	function newCString(e, s) {
+		const bytes = utf8.encode(s), p = e.wasm_alloc(bytes.length + 1) >>> 0;
+		if (!p) throw new Error('bombus: out of memory');
+		const m = new Uint8Array(e.memory.buffer, p, bytes.length + 1);
+		m.set(bytes);
+		m[bytes.length] = 0;
+		return p;
+	}
+
+	// runs f(style) with the style object of the options as the library's
+	// BmStyle (0: none given, the Bombus style)
+	function withStyle(style, f) {
+		const own = style ? Object.entries(style).filter(([, v]) => v !== undefined && v !== null) : [];
+		if (!own.length) return f(0);
+		const e = instance(), st = e.wasm_style_new() >>> 0;
+		if (!st) throw new Error('bombus: out of memory');
+		try {
+			for (const [key, value] of own) {
+				// a NUL would end the C string early, and so hide what is behind it
+				const t = String(value);
+				const k = newCString(e, key), v = newCString(e, t);
+				const why = key.includes('\0') || t.includes('\0') ? 'a NUL character' : cstring(e.wasm_style_set(st, k, v) >>> 0);
+				e.wasm_free(k);
+				e.wasm_free(v);
+				if (why) throw new RangeError(`bombus: style ${JSON.stringify(key)} = ${JSON.stringify(t)}: ${why}`);
+			}
+			return f(st);
+		} finally {
+			if (ex === e) e.wasm_style_free(st);
+		}
+	}
+
+	// a text the library keeps in a buffer it writes again: not cached
+	function volatileString(p) {
+		const m = new Uint8Array(ex.memory.buffer);
+		let z = p;
+		while (m[z]) z++;
+		return text.decode(m.subarray(p, z));
+	}
+
+	let optionList = null;
+	function listOptions() {
+		if (optionList) return optionList;
+		const e = instance(), out = [];
+		for (let i = 0, p; (p = e.wasm_option(i) >>> 0) !== 0; i++) {
+			// BmOptionInfo: nine 32-bit fields
+			const [key, doc, kind, values, min, max, preset, layout, advanced] = new Uint32Array(e.memory.buffer, p, 9);
+			const o = { key: cstring(key), doc: cstring(doc), kind: kind === 1 ? 'int' : 'enum' };
+			if (kind === 1) o.min = min, o.max = max;
+			else {
+				o.values = [];
+				const at = new Uint32Array(e.memory.buffer);
+				for (let q = values >>> 2; at[q]; q++) o.values.push(cstring(at[q]));
+			}
+			const d = cstring(preset);
+			o.default = kind === 1 ? Number(d) : d;
+			o.layout = !!layout, o.advanced = !!advanced;
+			out.push(Object.freeze(o));
+		}
+		return (optionList = Object.freeze(out));
+	}
+
 	// the result struct of tools/wasm.c: nine 32-bit fields
 	function result(e, r) {
 		if (!r) throw new Error('bombus: out of memory');
@@ -155,13 +222,19 @@ export async function load(source) {
 
 	// the findings at p (24 bytes each: at, rule, msg, fix, want, have) in
 	// textString, whose UTF-8 bytes they count; lint: keep the lint ones too
-	function findings(e, p, n, textString, lint) {
-		const dv = new DataView(e.memory.buffer);
+	// (one the style makes an error is always kept, as the command does)
+	function findings(e, p, n, textString, lint, opts, style) {
+		const dv = new DataView(e.memory.buffer), severities = new Map();
+		const severity = no => {
+			let s = severities.get(no);
+			if (!s) severities.set(no, (s = SEVERITY[e.wasm_rule_severity(no, opts, style)] ?? 'info'));
+			return s;
+		};
 		const raw = [];
 		for (let k = 0; k < n; k++) {
 			const q = p + 24 * k, no = dv.getInt32(q + 4, true), isLint = !!e.wasm_rule_is_lint(no);
-			if (isLint && !lint) continue;
-			raw.push({ at: dv.getUint32(q, true), rule: cstring(e.wasm_rule_name(no) >>> 0), isLint, msg: cstring(dv.getUint32(q + 8, true)),
+			if (isLint && !lint && severity(no) !== 'error') continue;
+			raw.push({ at: dv.getUint32(q, true), rule: cstring(e.wasm_rule_name(no) >>> 0), severity: severity(no), isLint, msg: cstring(dv.getUint32(q + 8, true)),
 				fix: cstring(dv.getUint32(q + 12, true)), want: dv.getInt32(q + 16, true), have: dv.getInt32(q + 20, true) });
 		}
 		const offsets = toUtf16(textString, raw.map(f => f.at));
@@ -171,7 +244,7 @@ export async function load(source) {
 			line: places[k].line,
 			column: places[k].column,
 			rule: f.rule,
-			severity: ERROR.has(f.rule) ? 'error' : WARNING.has(f.rule) ? 'warning' : 'info',
+			severity: f.severity,
 			lint: f.isLint,
 			// worded as bombus prints it, without the fix
 			message: f.rule === 'indent' && f.want >= 0 ? `indented ${f.have}, should be ${f.want}: ${f.msg}`
@@ -190,11 +263,11 @@ export async function load(source) {
 		 */
 		format(s, o = {}) {
 			const opts = options(o);
-			return withText(s, (e, p, n) => {
+			return withStyle(o.style, style => withText(s, (e, p, n) => {
 				const range = o.range ? 1 : 0;
 				const a = range ? toUtf8(s, Math.max(0, o.range.start)) : 0;
 				const z = range ? toUtf8(s, Math.max(o.range.start, o.range.end)) : n;
-				const rp = e.wasm_format(p, n, opts, range, a, z) >>> 0;
+				const rp = e.wasm_format(p, n, opts, style, range, a, z) >>> 0;
 				try {
 					const r = result(e, rp);
 					const mem = new Uint8Array(e.memory.buffer);
@@ -203,12 +276,12 @@ export async function load(source) {
 					const edit = r.a === r.z && r.oa === r.oz ? null : { start, end, text: replacement };
 					const out = edit ? s.slice(0, start) + replacement + s.slice(end) : s;
 					// the findings are on the whole text formatted: the result only without a range
-					const fs = range ? [] : findings(e, r.findings, r.nfindings, out, !!o.lint);
+					const fs = range ? [] : findings(e, r.findings, r.nfindings, out, !!o.lint, opts, style);
 					return { edit, text: out, kept: r.status === 1, findings: fs };
 				} finally {
 					e.wasm_free_result(rp);
 				}
-			});
+			}));
 		},
 
 		/**
@@ -218,13 +291,56 @@ export async function load(source) {
 		 */
 		check(s, o = {}) {
 			const opts = options(o);
-			return withText(s, (e, p, n) => {
-				const rp = e.wasm_check(p, n, opts) >>> 0;
+			return withStyle(o.style, style => withText(s, (e, p, n) => {
+				const rp = e.wasm_check(p, n, opts, style) >>> 0;
 				try {
 					const r = result(e, rp);
-					return findings(e, r.findings, r.nfindings, s, !!o.lint);
+					return findings(e, r.findings, r.nfindings, s, !!o.lint, opts, style);
 				} finally {
 					e.wasm_free_result(rp);
+				}
+			}));
+		},
+
+		/**
+		 * The style's options, in the library's order: { key, doc, kind, values
+		 * (an enum's) or min and max (an int's), default, layout, advanced }.
+		 */
+		options() { return listOptions(); },
+
+		/**
+		 * The style in which the example texts are as they should be, or as nearly
+		 * as an option can say. Returns { style, shown, findings, presetFindings,
+		 * skipped, tokens }: style holds the options that differ from the Bombus
+		 * style (ready for Options.style), shown[key] says for every option how the
+		 * examples show it.
+		 */
+		infer(texts, o = {}) {
+			const opts = options(o);
+			if (typeof texts === 'string') texts = [texts];
+			const list = listOptions();
+			const lengths = texts.map(t => utf8.encode(t).length);
+			return withText(texts.map(t => t.toWellFormed?.() ?? t).join(''), (e, p) => {
+				const at = e.wasm_alloc(4 * lengths.length) >>> 0;
+				if (!at) throw new Error('bombus: out of memory');
+				new Uint32Array(e.memory.buffer, at, lengths.length).set(lengths);
+				const rp = e.wasm_infer(p, at, lengths.length, opts) >>> 0;
+				e.wasm_free(at);
+				if (!rp) throw new Error('bombus: out of memory');
+				try {
+					// WasmInfer: six 32-bit fields; BmShown: three
+					const [st, sh, left, presetFindings, skipped, tokens] = new Uint32Array(e.memory.buffer, rp, 6);
+					const raw = new Uint32Array(e.memory.buffer.slice(sh, sh + 12 * list.length));
+					const style = {}, shown = {};
+					list.forEach((opt, i) => {
+						const v = volatileString(e.wasm_style_get(st, i) >>> 0);
+						const value = opt.kind === 'int' ? Number(v) : v;
+						if (value !== opt.default) style[opt.key] = value;
+						shown[opt.key] = { how: HOW[raw[3 * i]], places: raw[3 * i + 1], against: raw[3 * i + 2] };
+					});
+					return { style, shown, findings: left, presetFindings, skipped, tokens };
+				} finally {
+					e.wasm_free_infer(rp);
 				}
 			});
 		},

@@ -52,7 +52,7 @@ static int g_dialect;
 static int differ(const char *what, const char *path, const char *in, size_t n, size_t *pieces)
 {
 	BmOptions o = BM_OPTIONS_INIT;
-	o.flags = g_flags, o.dialect = g_dialect, o.today = 20261204, o.style = &opts_style;
+	o.flags = g_flags, o.dialect = g_dialect, o.today = 20261204, o.style = &opts_style, o.tab_width = opts_tab;
 	char *wo = NULL, *co = NULL;
 	size_t wn = 0, cn = 0, wf = 0, cf = 0;
 	BmFinding *wfs = NULL, *cfs = NULL;

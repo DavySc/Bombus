@@ -1,41 +1,51 @@
 # Bombus layout rules
 
-The rules the formatter implements and the checker reports. Columns are 0-based, in code points.
-"+n" is relative to the column of the line or keyword that opens the construct. Where a rule says
-"the author chooses", the formatter reads the choice from the input and keeps it.
+The rules the formatter implements and the checker reports. Columns are 0-based, as a terminal shows
+them: a tab goes to the next multiple of `tab-width` (4), an East Asian wide character or an emoji takes
+two columns, a combining mark none. "+n" is relative to the column of the line or keyword that opens
+the construct. Where a rule says "the author chooses", the formatter reads the choice from the input
+and keeps it.
+
+The numbers, the case and the forms written here are those of the `bombus` preset: the style without a
+configuration. Where an option changes one, its key stands next to the rule in brackets, and section O
+says what its other values do. "+4" is one indent [`indent.width`] unless another key is named. A rule
+without a key holds in every style. `spec/OPTIONS.md` has every option with its values and an example.
 
 ## Basics
 
 - Left alignment, one space around operators (no aligned `=`, no staircase layouts).
-- Lowercase keywords (reserved or not: `nocount`, `tran`, `local`, ...), built-in functions and
-  built-in types. Identifiers, literals (with their `N` prefix), comments, collation names and
-  template parameters keep their case; an identifier with capitals is a lint finding. In a generic
-  statement only the parser's keywords and the words of a SET option statement are lowercased; a
-  name there (a column in DDL, a dotted name, a value after `=`) keeps its case.
-- Indent 4 spaces, never tabs; no trailing whitespace (also not inside `--` comments). The file's
-  line ending is kept, and so is a final line break or its absence.
+- Lowercase keywords (reserved or not: `nocount`, `tran`, `local`, ...) [`keyword-case`], built-in
+  functions [`function-case`] and built-in types [`type-case`]. Identifiers, literals (with their `N`
+  prefix), comments, collation names and template parameters keep their case; an identifier with
+  capitals is a lint finding. In a generic statement only the parser's keywords and the words of a SET
+  option statement are lowercased; a name there (a column in DDL, a dotted name, a value after `=`)
+  keeps its case.
+- Indent 4 spaces [`indent.width`], never tabs [`indent.style`]; no trailing whitespace (also not
+  inside `--` comments). The file's line ending is kept [`end-of-line`], and so is a final line break or
+  its absence [`final-newline`].
 - Semicolons are kept exactly as written (`;with` stays `;with`).
-- Only whitespace and keyword case change. Fixes that change tokens (brackets around `or`, merging
-  declares) are lint findings, not formatting.
+- Only whitespace and the case of keywords and built-ins change. Fixes that change tokens (brackets
+  around `or`, merging declares) are lint findings, not formatting.
 
 ## L. Lists
 
 A list (select items, `group by`, `order by`, `declare` variables, `update ... set` assignments,
 `fetch ... into` targets, an insert column list, a `values` row, routine parameters) is either
 **inline** (all items on the keyword's line) or **vertical** (one item per line). The author
-chooses; a mixed list becomes vertical. An inline list over 150 characters stays inline: a long line
-is lint, not a reason to break.
+chooses [`lists.*`]; a mixed list becomes vertical. An inline list over 150 characters
+[`lint.long-limit`] stays inline: a long line is lint, not a reason to break. In a vertical list the
+comma ends the line of the item before it [`comma`].
 
 | List | Vertical form |
 |---|---|
 | `select` at a line start | `select` (with `distinct`, `top n`) alone, items at +4 |
 | `select` of a subquery, after `(` | `select` alone, items at `select` + 4 |
-| `declare` | first variable on the `declare` line, the rest aligned under it (+8); or `declare` alone, every variable at +4, as written |
-| `update ... set` | `set first = ...,` then the rest aligned under the first (+4) |
+| `declare` | first variable on the `declare` line, the rest aligned under it (+8) [`align.declare`]; or `declare` alone, every variable at +4, as written |
+| `update ... set` | `set first = ...,` then the rest aligned under the first (+4) [`align.set`] |
 | `group by`, `order by` | keyword alone, items at +4 |
 | `values` row | `(` alone at the statement's column, items at +4, `)` alone |
 | insert column list over more lines | `(` alone on its line at the insert's column, one column per line at +4, `)` alone at the insert's column (a list written on one line stays on one line) |
-| routine parameters | `(` and `)` alone at the `create`'s column, each parameter at `create` + 3, `as` at the `create`'s column |
+| routine parameters | `(` and `)` alone at the `create`'s column, each parameter at `create` + 3 [`align.routine-parameters`], `as` at the `create`'s column |
 | `exec` parameters | `exec proc` alone, each parameter at +4 |
 
 ## C. Clauses and conditions
@@ -45,43 +55,45 @@ is lint, not a reason to break.
   column, inside subqueries too, where they line up under the inner `select`.
 - The items of a `from` list and of a `with` list that start a line (after a comma, or with the comma
   moved to the line before) line up under the first item: `from a,` / `     b`. A leading comma is
-  moved to the end of the line before, as in a select list.
+  moved to the end of the line before, as in a select list [`comma`].
 - A subquery may stay on one line when the author wrote it on one line and it fits:
   `exists (select 1 from #names)`.
 - `insert ... values (...)` written on one line stays on one line; otherwise `values` starts its own
   line.
-- In a query over more lines, a join's `on` starts its own line at +2 under its join; each further
-  `and`/`or` of the join starts a line, right-aligned with `on`, at +1.
+- In a query over more lines, a join's `on` starts its own line [`joins.on`] at +2 under its join
+  [`align.join-on`]; each further `and`/`or` of the join starts a line, right-aligned with `on`
+  [`align.join-conditions`], at +1.
 - `where`/`having` keep their first predicate on their line; in a query over more lines each further
   `and`/`or` of the condition starts a line, `and` at +2, `or` at +3, both right-aligned with the
-  clause word. A query on one line stays on one line.
+  clause word [`align.conditions`]. A query on one line stays on one line.
 - In `if` and `while`, a further `and`/`or` starts at the column of `if`/`while` itself.
 - In a `when` condition, `and`/`or` may stay on the `when` line; broken onto the next line, they
-  right-align with `when` (`and` at +1, `or` at +2).
+  right-align with `when` (`and` at +1, `or` at +2) [`align.conditions`].
 - Inside brackets, `and`/`or` line up with the first character after the `(`.
 - `and`/`or` inside function arguments stay where they are
   (`iif(a = b or a is null and b is null, 0, 1)`).
 - A nested join (`left join b join c on ... on ...`) starts at outer join + 5, the column of the
-  outer join's predicates; its own `on` and `and` follow the join rule from there.
+  outer join's predicates [`align.nested-join`]; its own `on` and `and` follow the join rule from there.
 - `create table name (...)` and `declare @t table (...)`: the `(` and `)` start their own lines at the
   statement's column when the author wrapped them, the definitions go 4 columns in, one space between
   tokens (no aligned types). A definition list is kept vertical or horizontal as the author wrote it.
 - A merge over more lines: `using`, `on`, each `when` and `output` start a line at the merge's column,
-  except `on`, which is right-aligned with `using` (its `and`/`or` right-aligned with `on`). A `when`'s
-  action (`update`, `insert`, `delete`) starts its own line at when + 4, with its `set` list, column
-  list and `values` at the same column. The `and`/`or` of a `when` condition over more lines are
-  right-aligned with its `when`.
-- `union [all]` sits at the statement's column on its own line, with one blank line before and
-  after at the top level and none inside a subquery. A query written wholly on one line stays on one
-  line.
+  except `on`, which is right-aligned with `using` (its `and`/`or`, when they start a line,
+  right-aligned with `on`) [`align.join-conditions`]. A `when`'s action (`update`, `insert`, `delete`)
+  starts its own line at when + 4, with its `set` list, column list and `values` at the same column.
+  The `and`/`or` of a `when` condition over more lines are right-aligned with its `when`
+  [`align.conditions`].
+- `union [all]` sits at the statement's column on its own line. The blank lines around it are the
+  author's at the top level; inside a subquery there is none. A query written wholly on one line stays
+  on one line.
 
 ## E. Expressions
 
 - `case` stays where it is; `when`/`else` at `case` + 4; `end` at the `case` column.
 - Simple `case x`: `when v then r` on one line. Searched `case` over more lines: every `then` on its
-  own line at `case` + 4, or every `then` on its `when`'s line, the author's choice per `case`,
-  following its first `then` that does not come after a line comment. A `then` after a line comment
-  stays on its own line.
+  own line at `case` + 4, or every `then` on its `when`'s line, the author's choice per `case`
+  [`case.then`], following its first `then` that does not come after a line comment. A `then` after a
+  line comment stays on its own line.
 - A `case` written on one line stays on one line.
 - A subquery or derived table starts right after its `(`, or hangs: the clause (`outer apply`,
   `from`, `join`) ends its line, `(` alone on the next line at the clause's column, the query at +4,
@@ -115,9 +127,10 @@ joins its `and`/`or`, which starts the line.
 
 Any other break splits a tight unit and goes: `from` / `t`, `delete` / `from`, `x` / `as c`, `a` /
 `= 1`, a dotted name split at the `.`, `select` / `distinct`, a `;` alone (`;with` and a `;` before
-`throw` stay), a comma at the start of a line.
+`throw` stay), a comma at the start of a line [`comma`]. A comma after a line comment stays at the
+start of its line: joined, it would be in the comment.
 
-A line over 150 characters stays lint: a break is not called for by length alone, but a wrap the
+A line over 150 characters [`lint.long-limit`] stays lint: a break is not called for by length alone, but a wrap the
 author made is kept.
 
 The continuation lines of a wrap move with the line above: when the line they continue is
@@ -130,13 +143,16 @@ in the output: a leading comma moved to the line before does not carry the line.
 
 - `begin`/`end`, `begin try`/`end try`, `begin catch`/`end catch` at the column of the statement that
   owns them; their body at +4. A single-statement `if`/`else`/`while` body at +4.
-- No blank line after `begin` or before `end`. No blank line inside a query except around a
-  top-level `union`; blank lines that group the items of a select list go. Elsewhere at most one
-  blank line in a row, where the author put it. Blank lines inside a routine's parameter list stay.
+- No blank line after `begin` or before `end` [`blank-lines.in-blocks`]. No blank line inside a query
+  except around a top-level `union`; blank lines that group the items of a select list go. Elsewhere at
+  most one blank line in a row [`blank-lines.max`], where the author put it. Blank lines inside a
+  routine's parameter list stay.
 - A comment on its own line is indented like the code line after it, also before an `end`, `else`
   or `)`. A comment behind code stays there, one space after the code; the checker reports comments
   behind code that do not explain a value as "check", since it cannot tell.
 - `go` at column 0.
+- The statements of a T-SQL routine without a `begin` have no rule for their column: they move like the
+  continuation of a wrap (N).
 - A statement at the top level starts at column 0, in a template too, except a template's piece of a
   statement or block opened in another template.
 
@@ -152,30 +168,127 @@ space. Statements holding a placeholder never get token-changing fixes.
 
 ## F. Fallback and what the formatter keeps
 
-A statement that does not parse is kept exactly as written and reported. `-- fmt: off` up to
-`-- fmt: on` (or the end of the file) is kept exactly as written. A generic statement (DDL, SET
+A statement that does not parse is kept as written and reported; it moves as a whole, its first line to
+the column of the rules. From `-- fmt: off` to `-- fmt: on` (or the end of the file) the text is kept
+exactly as written, with both comments' lines: the indentation before `-- fmt: off` and before
+`-- fmt: on` is the author's too, and the rules start again on the line after (whitespace ending that last comment
+goes). A `-- fmt: on` that ends
+no region is a comment like any other. A generic statement (DDL, SET
 options) keeps its line breaks and the gaps on its lines; its first line is placed like any
 statement's (`set nocount on` in a block at the `begin` + 4), its other lines move with it.
 
 The formatter also keeps:
-- blank lines before the first token and after the last, and the final line break as written;
-- the line ending of the text's first line, for every line break it writes (a text with a lone CR,
+- blank lines before the first token and after the last, and the final line break as written
+  [`final-newline`];
+- the line ending of the text's first line [`end-of-line`], for every line break it writes (a text with a lone CR,
   not followed by LF, is kept as written);
   `--check` reports every other line end (a CRLF in an LF file, an LF in a CRLF file), a CR that is no
   line end and a form feed or vertical tab: whatever formatting would change, `--check` reports (the
   fuzzer's agreement gate);
-- tabs in a gap become spaces (a gap is regenerated); tabs inside a string or comment stay;
+- tabs in a gap become spaces (a gap is regenerated; the indentation in tabs: [`indent.style`]); tabs inside a string or comment stay;
 - a `;` that starts a line before its statement is glued to it (`; with` becomes `;with`): such a
   `;` stands for the statement in the indentation rules, whatever the gap after it.
 
 A text the formatter cannot verify (tokens, tree, a second run, the checker on its output) is kept as
 written with a `format` finding naming the failed check.
 
+## O. Options
+
+What the options change, where a value alone does not say it. An option changes nothing else: the other
+rules hold as they stand, and so does the guarantee. The formatter, the checker and the verifier read
+one table, so `--check` reports exactly what formatting in that style would change.
+
+**Case** [`keyword-case`, `function-case`, `type-case`]: `lower`, `upper`, or `keep` (each word as
+written, and no `case` finding).
+- A keyword is a word the parser reads as one, a function one of SQL Server's built-in functions where
+  it is called, or an `@@` function; a type a built-in type where the parser reads a type (`declare`,
+  a parameter, `cast`).
+- `upper` in T-SQL writes only words Bombus knows in capitals: its word tables and SQL Server's own
+  `@@` names. A word that is a keyword by its place alone keeps its case, since it may be a name after
+  all, and a case-sensitive database tells `x` from `X`. The words of a SET option statement are the
+  exception, and Db2 and PostgreSQL are too: they fold the case of a plain name themselves.
+- Never changed, in any style: names and variables, literals with their `N`, quoted and bracketed names,
+  a collation's name, a template parameter, a word before or after a dot, a user's function or type; a
+  word the parser gives no part in the statement (a hint: `nolock`; `xml path`); the types of a table's
+  column definitions; in a SET option statement the table of `identity_insert`, a value after `=` and a
+  MixedCase word Bombus does not know.
+- The `caps` lint is about names, and the same in every case, but for one thing: when keywords are not
+  lowercase, a hint in capitals is not a finding.
+
+**Leading commas** [`comma = "leading"`]: the comma starts the line of the item after it.
+- Those lead that part items the rules place, where the item after starts a line: the lists of L but
+  `fetch ... into`, the tables of a `from`, the ctes of a `with`, the rows of `values`, the definitions
+  of a table, the arguments of a call whose `(` ends its line. A list on one line keeps its commas
+  where they are.
+- The column: two left of the items', so the comma and its space stand before the item and the items
+  line up [`align.leading-comma = "hang"`], or at the items' column, the item two further [`"item"`].
+  Column 0 is the least: `(1, 2)` / `, (3, 4)`.
+- A comma stays at the end of its line when it cannot lead: a line comment stands between it and its
+  item (`b, -- why`), a comment over more lines before or after it, or its line or the next holds a
+  template parameter (T).
+- A comma in the author's own wrap (an `in` list, the arguments of a call whose `(` does not end its
+  line, `over (..)`, a generic statement, `fetch ... into`) stays as written, at the end of a line or at
+  the start.
+- What is indented from a line that starts with a comma is indented from the item, not from the comma.
+
+**Joins** [`joins.on = "join-line"`]: `on` stands on the line its join ends on (`join u on ..`; after a
+derived table, on the line of its `)`). Its `and`/`or` still start lines, by `align.join-conditions`
+from where the `on` now is. Not after a nested join, whose own `on` comes first: that `on` starts a line
+at `align.join-on`. Nor after a line comment or beside a template parameter's line. A merge's `on` is not
+a join's.
+
+**Conditions** [`align.conditions`]: the `and`/`or` that starts a line, of a `where`, a `having` and the
+`when` of a `case` or a merge; [`align.join-conditions`]: of a join's `on`.
+- `right`: right-aligned with that word. `indent`: one indent in from the line the word is on. `under`: at
+  the word's column.
+- Not in an `if` or `while` (at its column) nor in brackets (after the `(`), in any style.
+- A merge's `on` follows `align.join-conditions` under its `using`: right-aligned with it, one indent in, or
+  under it.
+- The query after `and exists (` goes at its clause + 4 with `right`, and at the line of the `and` + 4 with
+  the others, as after any `(` that ends its line.
+
+**Vertical lists** [`lists.* = "vertical"`]: a list of two items or more is one item per line whatever the
+author wrote; one item stays where it is. The query around it is then a query over more lines, and its
+clauses start lines.
+- `lists.select`: every select, in a subquery too. `lists.order-by`: only a query's own, not that of
+  `over (..)` or `within group (..)`. `lists.set`: a merge's too; the first assignment stays on the `set`
+  line. `lists.declare`: the first variable stays where the author put it, on the `declare` line or under
+  it. A line with a template parameter keeps its boundaries (T).
+- No option writes a list on one line: a comment in it can make that impossible.
+
+**`then`** [`case.then`]: of a searched `case` over more lines, every `then` on its own line (`own-line`)
+or on its `when`'s (`when-line`), whatever the first one does. After a line comment it stays on its own
+line. A `case` on one line stays on one line, and a simple `case` keeps `then` on the `when`'s line.
+
+**Blank lines** [`blank-lines.max`]: how many may stand in a row wherever B lets one stand; more are cut to
+that many, and none is ever added. [`blank-lines.in-blocks = "keep"`]: those after `begin` and before
+`end` stay too, up to as many. Inside a query there is none in any style.
+
+**Tabs** [`indent.style = "tab"`]: a line's indentation is as many tabs as fit in its column, then fewer
+spaces than a tab: no column of a rule changes, only how it is written (`and` at +2 under a `where` at 4
+is a tab and two spaces). A tab is `indent.width` columns; `tab-width` may not say otherwise.
+- The lines of a statement kept as written get their indentation in tabs too, at the same columns. A
+  `-- fmt: off` region and the lines inside a string or a block comment do not.
+- Tabs elsewhere on a line become spaces, as in every style.
+- `tab-width` is how wide a tab in the text is read; with spaces it matters only for the columns of a
+  wrap, of a kept statement and of a long line.
+
+**Ends** [`end-of-line`]: `lf` or `crlf` for every line break the formatter writes. Those inside a
+string, a comment, a statement kept as written or a `-- fmt: off` region stay, and so does the one
+before a region. [`final-newline = "always"`]: a text that does not end in a line break gets one, but
+for an empty text, one that ends in a `-- fmt: off` region, and one whose last string, name or comment
+is never closed: the line break would be inside it.
+
+**Severities** [`lint.RULE`]: `info`, `warning` or `error`; a lint rule also `off`. What the formatter
+changes is always reported, so a layout rule cannot be off; a problem (`parse`, `unclosed`, `encoding`,
+`format`, `depth`) is always an error and has no option. No severity changes the formatted text.
+
 ## V. SQL Server versions
 
 T-SQL newer than the oldest SQL Server version in Microsoft's mainstream support is a `version`
 lint finding (information), with an older form where one exists (`||`: `+` or `concat()`). The
-oldest version follows the calendar: SQL Server 2022 until 2028-01-11, then 2025. It covers
+oldest version follows the calendar: SQL Server 2022 until 2028-01-11, then 2025; with
+[`tsql.target-version`] it is the version named there and no date is read. It covers
 built-in functions (not one after a dot: a user function), types, `||`, `current_date`,
 `substring` without a length, `is [not] distinct from`, the `window` clause and
 `ignore nulls`/`respect nulls`, also in a statement kept as written. Not in a dialect.

@@ -1,0 +1,193 @@
+{
+	"$schema": "http://json-schema.org/draft-07/schema#",
+	"title": "bombus.toml",
+	"description": "The configuration of Bombus. Written by tools/gendoc.c from src/rules.def: do not edit.",
+	"type": "object",
+	"additionalProperties": false,
+	"properties": {
+		"version": { "description": "the version of the file's format", "type": "integer", "enum": [1] },
+		"root": { "description": "the search for a configuration stops here", "type": "boolean" },
+		"extends": { "description": "the file whose keys this one changes, a path from this file", "type": "string", "minLength": 1 },
+		"editorconfig": { "description": "also read the basics of .editorconfig", "type": "boolean", "default": false },
+		"preset": { "description": "the named style the other options change", "enum": ["bombus"], "default": "bombus" },
+		"indent": {
+			"type": "object", "additionalProperties": false,
+			"properties": {
+				"style": { "description": "indent with spaces or with tabs (and fewer spaces than a tab where the column needs them)", "enum": ["space", "tab"], "default": "space" },
+				"width": { "description": "the columns of one indent, and of a tab when indenting with tabs", "type": ["integer", "string"], "minimum": 1, "maximum": 8, "pattern": "^(0|[1-9][0-9]*)$", "default": 4 }
+			}
+		},
+		"keyword-case": { "description": "the case of keywords", "enum": ["lower", "upper", "keep"], "default": "lower" },
+		"function-case": { "description": "the case of built-in functions and @@ functions", "enum": ["lower", "upper", "keep"], "default": "lower" },
+		"type-case": { "description": "the case of built-in types", "enum": ["lower", "upper", "keep"], "default": "lower" },
+		"comma": { "description": "in a list over more lines: the comma at the end of a line or at the start of the next", "enum": ["trailing", "leading"], "default": "trailing" },
+		"lists": {
+			"type": "object", "additionalProperties": false,
+			"properties": {
+				"select": { "description": "a select list of two or more items: as the author wrote it, or always one item per line", "enum": ["keep", "vertical"], "default": "keep" },
+				"group-by": { "description": "a group by list, as lists.select", "enum": ["keep", "vertical"], "default": "keep" },
+				"order-by": { "description": "a query's order by list, as lists.select", "enum": ["keep", "vertical"], "default": "keep" },
+				"declare": { "description": "the variables of a declare, as lists.select", "enum": ["keep", "vertical"], "default": "keep" },
+				"set": { "description": "the assignments of an update, as lists.select", "enum": ["keep", "vertical"], "default": "keep" },
+				"exec": { "description": "the parameters of an exec, as lists.select", "enum": ["keep", "vertical"], "default": "keep" }
+			}
+		},
+		"joins": {
+			"type": "object", "additionalProperties": false,
+			"properties": {
+				"on": { "description": "in a query over more lines: a join's on on a line of its own, or on the line of its join", "enum": ["own-line", "join-line"], "default": "own-line" }
+			}
+		},
+		"case": {
+			"type": "object", "additionalProperties": false,
+			"properties": {
+				"then": { "description": "in a searched case over more lines: then as the author wrote the first, on its own line, or on its when's line", "enum": ["keep", "own-line", "when-line"], "default": "keep" }
+			}
+		},
+		"align": {
+			"type": "object", "additionalProperties": false,
+			"properties": {
+				"conditions": { "description": "and/or starting a line: right-aligned with its where/having/when, one indent in from that line, or under that word", "enum": ["right", "indent", "under"], "default": "right" },
+				"join-conditions": { "description": "and/or of a join's on starting a line, as align.conditions", "enum": ["right", "indent", "under"], "default": "right" },
+				"join-on": { "description": "the columns an on starting a line is indented from its join", "type": ["integer", "string"], "minimum": 0, "maximum": 12, "pattern": "^(0|[1-9][0-9]*)$", "default": 2 },
+				"nested-join": { "description": "the columns a nested join is indented from its outer join", "type": ["integer", "string"], "minimum": 0, "maximum": 12, "pattern": "^(0|[1-9][0-9]*)$", "default": 5 },
+				"routine-parameters": { "description": "the columns a parameter is indented from its create", "type": ["integer", "string"], "minimum": 0, "maximum": 12, "pattern": "^(0|[1-9][0-9]*)$", "default": 3 },
+				"declare": { "description": "the columns the variables after the first are indented from their declare", "type": ["integer", "string"], "minimum": 0, "maximum": 12, "pattern": "^(0|[1-9][0-9]*)$", "default": 8 },
+				"set": { "description": "the columns the assignments after the first are indented from their set", "type": ["integer", "string"], "minimum": 0, "maximum": 12, "pattern": "^(0|[1-9][0-9]*)$", "default": 4 },
+				"leading-comma": { "description": "with comma = leading: the comma left of the items' column, or at it", "enum": ["hang", "item"], "default": "hang" }
+			}
+		},
+		"blank-lines": {
+			"type": "object", "additionalProperties": false,
+			"properties": {
+				"max": { "description": "the blank lines that may stand in a row", "type": ["integer", "string"], "minimum": 1, "maximum": 3, "pattern": "^(0|[1-9][0-9]*)$", "default": 1 },
+				"in-blocks": { "description": "blank lines after begin and before end", "enum": ["remove", "keep"], "default": "remove" }
+			}
+		},
+		"end-of-line": { "description": "the line end: that of the text's first line, LF or CRLF", "enum": ["keep", "lf", "crlf"], "default": "keep" },
+		"final-newline": { "description": "a line break at the end of the text: as written, or always", "enum": ["keep", "always"], "default": "keep" },
+		"lint": {
+			"type": "object", "additionalProperties": false,
+			"properties": {
+				"long-limit": { "description": "the columns a line may have before the long lint", "type": ["integer", "string"], "minimum": 40, "maximum": 10000, "pattern": "^(0|[1-9][0-9]*)$", "default": 150 },
+				"whitespace": { "description": "severity of the whitespace findings", "enum": ["info", "warning", "error"], "default": "info" },
+				"space": { "description": "severity of the space findings", "enum": ["info", "warning", "error"], "default": "info" },
+				"case": { "description": "severity of the case findings", "enum": ["info", "warning", "error"], "default": "info" },
+				"blank": { "description": "severity of the blank findings", "enum": ["info", "warning", "error"], "default": "info" },
+				"indent": { "description": "severity of the indent findings", "enum": ["info", "warning", "error"], "default": "info" },
+				"break": { "description": "severity of the break findings", "enum": ["info", "warning", "error"], "default": "info" },
+				"long": { "description": "severity of the long lint", "enum": ["off", "info", "warning", "error"], "default": "warning" },
+				"caps": { "description": "severity of the caps lint", "enum": ["off", "info", "warning", "error"], "default": "warning" },
+				"or": { "description": "severity of the or lint", "enum": ["off", "info", "warning", "error"], "default": "warning" },
+				"declare": { "description": "severity of the declare lint (T-SQL only)", "enum": ["off", "info", "warning", "error"], "default": "warning" },
+				"columns": { "description": "severity of the columns lint", "enum": ["off", "info", "warning", "error"], "default": "warning" },
+				"comment": { "description": "severity of the comment lint", "enum": ["off", "info", "warning", "error"], "default": "warning" },
+				"version": { "description": "severity of the version lint (T-SQL only)", "enum": ["off", "info", "warning", "error"], "default": "info" }
+			}
+		},
+		"tsql": {
+			"type": "object", "additionalProperties": false,
+			"properties": {
+				"target-version": { "description": "the oldest SQL Server version the code must run on (the version lint); auto: the oldest in mainstream support", "enum": ["auto", 2016, "2016", 2017, "2017", 2019, "2019", 2022, "2022", 2025, "2025"], "default": "auto" }
+			}
+		},
+		"dialect": { "description": "the SQL dialect", "enum": ["tsql", "db2", "pg"], "default": "tsql" },
+		"template": { "description": "the text is a code-generator template ([PARAM] placeholders, pieces of statements)", "type": "boolean", "default": false },
+		"tab-width": { "description": "the columns a tab in the text advances to the next multiple of; with indent.style = tab it is indent.width: leave it out", "type": ["integer", "string"], "minimum": 1, "maximum": 16, "pattern": "^(0|[1-9][0-9]*)$" },
+		"overrides": {
+			"description": "keys for the files that match, a later one over an earlier one",
+			"type": "array",
+			"items": {
+				"type": "object", "additionalProperties": false, "required": ["files"],
+				"properties": {
+					"files": { "description": "globs, matched with the path from this file", "type": "array", "items": { "type": "string" }, "minItems": 1 },
+					"preset": { "description": "the named style the other options change", "enum": ["bombus"], "default": "bombus" },
+					"indent": {
+						"type": "object", "additionalProperties": false,
+						"properties": {
+							"style": { "description": "indent with spaces or with tabs (and fewer spaces than a tab where the column needs them)", "enum": ["space", "tab"], "default": "space" },
+							"width": { "description": "the columns of one indent, and of a tab when indenting with tabs", "type": ["integer", "string"], "minimum": 1, "maximum": 8, "pattern": "^(0|[1-9][0-9]*)$", "default": 4 }
+						}
+					},
+					"keyword-case": { "description": "the case of keywords", "enum": ["lower", "upper", "keep"], "default": "lower" },
+					"function-case": { "description": "the case of built-in functions and @@ functions", "enum": ["lower", "upper", "keep"], "default": "lower" },
+					"type-case": { "description": "the case of built-in types", "enum": ["lower", "upper", "keep"], "default": "lower" },
+					"comma": { "description": "in a list over more lines: the comma at the end of a line or at the start of the next", "enum": ["trailing", "leading"], "default": "trailing" },
+					"lists": {
+						"type": "object", "additionalProperties": false,
+						"properties": {
+							"select": { "description": "a select list of two or more items: as the author wrote it, or always one item per line", "enum": ["keep", "vertical"], "default": "keep" },
+							"group-by": { "description": "a group by list, as lists.select", "enum": ["keep", "vertical"], "default": "keep" },
+							"order-by": { "description": "a query's order by list, as lists.select", "enum": ["keep", "vertical"], "default": "keep" },
+							"declare": { "description": "the variables of a declare, as lists.select", "enum": ["keep", "vertical"], "default": "keep" },
+							"set": { "description": "the assignments of an update, as lists.select", "enum": ["keep", "vertical"], "default": "keep" },
+							"exec": { "description": "the parameters of an exec, as lists.select", "enum": ["keep", "vertical"], "default": "keep" }
+						}
+					},
+					"joins": {
+						"type": "object", "additionalProperties": false,
+						"properties": {
+							"on": { "description": "in a query over more lines: a join's on on a line of its own, or on the line of its join", "enum": ["own-line", "join-line"], "default": "own-line" }
+						}
+					},
+					"case": {
+						"type": "object", "additionalProperties": false,
+						"properties": {
+							"then": { "description": "in a searched case over more lines: then as the author wrote the first, on its own line, or on its when's line", "enum": ["keep", "own-line", "when-line"], "default": "keep" }
+						}
+					},
+					"align": {
+						"type": "object", "additionalProperties": false,
+						"properties": {
+							"conditions": { "description": "and/or starting a line: right-aligned with its where/having/when, one indent in from that line, or under that word", "enum": ["right", "indent", "under"], "default": "right" },
+							"join-conditions": { "description": "and/or of a join's on starting a line, as align.conditions", "enum": ["right", "indent", "under"], "default": "right" },
+							"join-on": { "description": "the columns an on starting a line is indented from its join", "type": ["integer", "string"], "minimum": 0, "maximum": 12, "pattern": "^(0|[1-9][0-9]*)$", "default": 2 },
+							"nested-join": { "description": "the columns a nested join is indented from its outer join", "type": ["integer", "string"], "minimum": 0, "maximum": 12, "pattern": "^(0|[1-9][0-9]*)$", "default": 5 },
+							"routine-parameters": { "description": "the columns a parameter is indented from its create", "type": ["integer", "string"], "minimum": 0, "maximum": 12, "pattern": "^(0|[1-9][0-9]*)$", "default": 3 },
+							"declare": { "description": "the columns the variables after the first are indented from their declare", "type": ["integer", "string"], "minimum": 0, "maximum": 12, "pattern": "^(0|[1-9][0-9]*)$", "default": 8 },
+							"set": { "description": "the columns the assignments after the first are indented from their set", "type": ["integer", "string"], "minimum": 0, "maximum": 12, "pattern": "^(0|[1-9][0-9]*)$", "default": 4 },
+							"leading-comma": { "description": "with comma = leading: the comma left of the items' column, or at it", "enum": ["hang", "item"], "default": "hang" }
+						}
+					},
+					"blank-lines": {
+						"type": "object", "additionalProperties": false,
+						"properties": {
+							"max": { "description": "the blank lines that may stand in a row", "type": ["integer", "string"], "minimum": 1, "maximum": 3, "pattern": "^(0|[1-9][0-9]*)$", "default": 1 },
+							"in-blocks": { "description": "blank lines after begin and before end", "enum": ["remove", "keep"], "default": "remove" }
+						}
+					},
+					"end-of-line": { "description": "the line end: that of the text's first line, LF or CRLF", "enum": ["keep", "lf", "crlf"], "default": "keep" },
+					"final-newline": { "description": "a line break at the end of the text: as written, or always", "enum": ["keep", "always"], "default": "keep" },
+					"lint": {
+						"type": "object", "additionalProperties": false,
+						"properties": {
+							"long-limit": { "description": "the columns a line may have before the long lint", "type": ["integer", "string"], "minimum": 40, "maximum": 10000, "pattern": "^(0|[1-9][0-9]*)$", "default": 150 },
+							"whitespace": { "description": "severity of the whitespace findings", "enum": ["info", "warning", "error"], "default": "info" },
+							"space": { "description": "severity of the space findings", "enum": ["info", "warning", "error"], "default": "info" },
+							"case": { "description": "severity of the case findings", "enum": ["info", "warning", "error"], "default": "info" },
+							"blank": { "description": "severity of the blank findings", "enum": ["info", "warning", "error"], "default": "info" },
+							"indent": { "description": "severity of the indent findings", "enum": ["info", "warning", "error"], "default": "info" },
+							"break": { "description": "severity of the break findings", "enum": ["info", "warning", "error"], "default": "info" },
+							"long": { "description": "severity of the long lint", "enum": ["off", "info", "warning", "error"], "default": "warning" },
+							"caps": { "description": "severity of the caps lint", "enum": ["off", "info", "warning", "error"], "default": "warning" },
+							"or": { "description": "severity of the or lint", "enum": ["off", "info", "warning", "error"], "default": "warning" },
+							"declare": { "description": "severity of the declare lint (T-SQL only)", "enum": ["off", "info", "warning", "error"], "default": "warning" },
+							"columns": { "description": "severity of the columns lint", "enum": ["off", "info", "warning", "error"], "default": "warning" },
+							"comment": { "description": "severity of the comment lint", "enum": ["off", "info", "warning", "error"], "default": "warning" },
+							"version": { "description": "severity of the version lint (T-SQL only)", "enum": ["off", "info", "warning", "error"], "default": "info" }
+						}
+					},
+					"tsql": {
+						"type": "object", "additionalProperties": false,
+						"properties": {
+							"target-version": { "description": "the oldest SQL Server version the code must run on (the version lint); auto: the oldest in mainstream support", "enum": ["auto", 2016, "2016", 2017, "2017", 2019, "2019", 2022, "2022", 2025, "2025"], "default": "auto" }
+						}
+					},
+					"dialect": { "description": "the SQL dialect", "enum": ["tsql", "db2", "pg"], "default": "tsql" },
+					"template": { "description": "the text is a code-generator template ([PARAM] placeholders, pieces of statements)", "type": "boolean", "default": false },
+					"tab-width": { "description": "the columns a tab in the text advances to the next multiple of; with indent.style = tab it is indent.width: leave it out", "type": ["integer", "string"], "minimum": 1, "maximum": 16, "pattern": "^(0|[1-9][0-9]*)$" }
+				}
+			}
+		}
+	}
+}

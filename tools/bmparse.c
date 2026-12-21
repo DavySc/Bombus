@@ -10,7 +10,8 @@
                                      formats each path in LIST, writes each changed
                                      text to DIR (by its file name), prints totals and
                                      the reasons texts were kept as written
-   -t: the texts are code-generator templates (OPT_TEMPLATE); --db2, --pg first: the dialect */
+   -t: the texts are code-generator templates (OPT_TEMPLATE); --db2, --pg: the dialect; --set KEY=VALUE[,..]: the
+   style.  They come first, in any order */
 #include <stdio.h>
 #ifdef _WIN32
 #include <fcntl.h>
@@ -203,10 +204,14 @@ int main(int argc, char **argv)
 #ifdef _WIN32
 	_setmode(_fileno(stdout), _O_BINARY);   /* --format writes the text's own line breaks */
 #endif
-	if (argc > 1 && !strcmp(argv[1], "--db2")) opts |= OPT_DB2, argc--, argv++;
-	if (argc > 1 && !strcmp(argv[1], "--pg")) opts |= OPT_PG, argc--, argv++;
-	if (argc > 1 && !strcmp(argv[1], "-t")) opts |= OPT_TEMPLATE, argc--, argv++;
-	if (argc > 1 && !strcmp(argv[1], "-u")) opts |= OPT_UNVERIFIED, argc--, argv++;   /* debugging: no verification */
+	for (; argc > 1; argc--, argv++) {
+		if (!strcmp(argv[1], "--db2")) opts |= OPT_DB2;
+		else if (!strcmp(argv[1], "--pg")) opts |= OPT_PG;
+		else if (!strcmp(argv[1], "-t")) opts |= OPT_TEMPLATE;
+		else if (!strcmp(argv[1], "-u")) opts |= OPT_UNVERIFIED;   /* debugging: no verification */
+		else if (!strcmp(argv[1], "--set") && argc > 2) { if (opts_set(argv[2])) return 2; argc--, argv++; }
+		else break;
+	}
 	if (argc == 3 && !strcmp(argv[1], "--tree")) {
 		size_t n;
 		char *b = slurp(argv[2], &n);

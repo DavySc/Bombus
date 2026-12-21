@@ -3,7 +3,7 @@
    bench [-r RUNS] [-t] < LIST                  report: one line per file
    bench -c BASELINE [-r RUNS] [--time PCT] [-t] < LIST
                                                 compare with a stored report
-   bench --scale                                complexity gate on synthetic shapes
+   bench [--set KEY=VALUE[,..]] --scale         complexity gate on synthetic shapes, in a style
    bench --synth SHAPE N                        write a synthetic file to stdout
    bench --shapes                               list the shapes
 
@@ -251,6 +251,11 @@ static void sh_procedure(Buf *o, int n)         /* a procedure with many small b
 	put(o, "end\n");
 }
 
+static void sh_set_options(Buf *o, int n)       /* SET options in capitals: each looks up its statement, once a search from the first one */
+{
+	for (int i = 0; i < n; i++) put(o, "SET XACT_ABORT ON;\n");
+}
+
 static void sh_failing_blocks(Buf *o, int n)    /* unclosed blocks around statements that do not parse */
 {
 	/* in groups of 40, so the nesting stays under the parser's limit however large n is: the cost is
@@ -283,6 +288,7 @@ static const Shape shapes[] = {
 	{ "substring_open", sh_substring_open, 0, 1 },
 	{ "kept_line", sh_kept_line, 0, 1 },
 	{ "procedure", sh_procedure, 0, 0 },
+	{ "set_options", sh_set_options, 0, 0 },
 	{ "nested_subquery", sh_nested_subquery, 1, 0 },   /* depth shapes: n is a depth, kept small */
 	{ "nested_brackets", sh_nested_brackets, 1, 0 },
 	{ "begin_blocks", sh_begin_blocks, 1, 0 },
@@ -399,6 +405,7 @@ int main(int argc, char **argv)
 		const char *a = argv[i];
 		if (!strcmp(a, "-t")) opts |= BM_OPT_TEMPLATE;
 		else if (!strcmp(a, "--no-chunks")) bm_chunk_min = (size_t)-1 / 4;   /* the whole-text path, for comparing */
+		else if (!strcmp(a, "--set") && i + 1 < argc) { if (opts_set(argv[++i])) return 2; }
 		else if (!strcmp(a, "-r") && i + 1 < argc) runs = atoi(argv[++i]);
 		else if (!strcmp(a, "-c") && i + 1 < argc) base = argv[++i];
 		else if (!strcmp(a, "--time") && i + 1 < argc) tpct = atof(argv[++i]);

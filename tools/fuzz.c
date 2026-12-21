@@ -163,7 +163,7 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "-s") && i + 1 < argc) seed = strtoull(argv[++i], NULL, 10);
 		else if (!strcmp(argv[i], "-i") && i + 1 < argc) only = atol(argv[++i]);
 		else if (!strcmp(argv[i], "-o") && i + 1 < argc) cur_dir = argv[++i];
-		else { fprintf(stderr, "usage: fuzz [-t] [--db2|--pg] [-n ITERATIONS] [-s SEED] [-i ITERATION] [-o DIR] < LIST\n"); return 2; }
+		else { fprintf(stderr, "usage: fuzz [-t] [--db2|--pg] [--set KEY=VALUE[,..] | --styles] [-n ITERATIONS] [-s SEED] [-i ITERATION] [-o DIR] < LIST\n"); return 2; }
 	}
 	signal(SIGSEGV, on_crash), signal(SIGILL, on_crash), signal(SIGFPE, on_crash), signal(SIGABRT, on_crash);
 	char **text = NULL;
