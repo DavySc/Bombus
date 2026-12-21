@@ -26,11 +26,20 @@ Linux and macOS (x64 and arm64), so nothing else needs installing.
 
 ## Your own style
 
-Run **Bombus: Configure Style**. The page opens with your file as the example: it works out the style
-the file is written in, says it in plain words, and shows other SQL laid out that way. Change any option,
-advanced ones too, and see at once what it does and how many places in your code disagree. You can also
-pick between pairs of snippets, or start from the `bombus.toml` you have. **Save bombus.toml** writes it to
-the workspace folder. Everything runs in the page; no SQL leaves your computer.
+Run **Bombus: Configure Style**. The page opens with your file as an example, and shows which settings would have to
+change for it, old value and new. Take all of them, some, or none: nothing changes before that. The first example makes
+your style; each later one refines it.
+
+- **Examples are tests.** Every example you keep is listed with whether it comes out exactly as written. A change that
+  would break an earlier one is not ticked and names it.
+- **Nothing gets lost.** Undo and redo, and a history of every state of the style with its examples: go back to any of
+  them, or to the last one in which every example was right.
+- **Tweak** any option below, advanced ones too; pick between pairs of snippets; or start from the `bombus.toml` you have.
+
+**Save the style** writes `bombus.toml` to the workspace folder and the examples to `.bombus/examples`. It lists what
+is not saved yet, and asks first when the files changed since the page read them, or when the `bombus.toml` was written
+by hand (its comments are not kept). The history stays in VS Code, for this workspace. Everything runs in the page; no
+SQL leaves your computer.
 
 Without the page:
 

@@ -287,20 +287,47 @@
               "enum": [
                 "right",
                 "indent",
-                "under"
+                "under",
+                "operand"
               ],
               "default": "right",
-              "description": "And/or starting a line: right-aligned with its where/having/when, one indent in from that line, or under that word."
+              "description": "And/or starting a line: right-aligned with its where/having/when, one indent in from that line, under that word, or under the first condition."
             },
             "align.join-conditions": {
               "type": "string",
               "enum": [
                 "right",
                 "indent",
-                "under"
+                "under",
+                "operand"
               ],
               "default": "right",
               "description": "And/or of a join's on starting a line, as align.conditions."
+            },
+            "clauses.where": {
+              "type": "string",
+              "enum": [
+                "same-line",
+                "own-line"
+              ],
+              "default": "same-line",
+              "description": "In a query over more lines: the first condition on the line of its where or having, or that word alone on its line."
+            },
+            "clauses.set": {
+              "type": "string",
+              "enum": [
+                "same-line",
+                "own-line"
+              ],
+              "default": "same-line",
+              "description": "In a list of assignments over more lines: the first on the line of its set, or set alone on its line."
+            },
+            "align.join": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 12,
+              "default": 0,
+              "description": "The columns a join is indented from its from."
             },
             "align.join-on": {
               "type": "integer",
@@ -346,6 +373,33 @@
               "default": "hang",
               "description": "With comma = leading: the comma left of the items' column, or at it."
             },
+            "align.comma-space": {
+              "type": "string",
+              "enum": [
+                "space",
+                "none"
+              ],
+              "default": "space",
+              "description": "After a comma that starts a line: a space, or none."
+            },
+            "align.ctes": {
+              "type": "string",
+              "enum": [
+                "first",
+                "with"
+              ],
+              "default": "first",
+              "description": "The ctes after the first: under the first, or under their with."
+            },
+            "align.values": {
+              "type": "string",
+              "enum": [
+                "insert",
+                "first"
+              ],
+              "default": "insert",
+              "description": "The rows after the first of a values with its first row on its line: under the insert, or under the first row."
+            },
             "blank-lines.max": {
               "type": "integer",
               "minimum": 1,
@@ -361,6 +415,15 @@
               ],
               "default": "remove",
               "description": "Blank lines after begin and before end."
+            },
+            "blank-lines.in-queries": {
+              "type": "string",
+              "enum": [
+                "remove",
+                "keep"
+              ],
+              "default": "remove",
+              "description": "Blank lines inside a query (around a top-level union they always stay)."
             },
             "end-of-line": {
               "type": "string",

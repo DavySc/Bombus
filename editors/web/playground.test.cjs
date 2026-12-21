@@ -19,22 +19,77 @@ const need = (ok, what) => { if (!ok) { failed.push(what); console.log('FAIL', w
 		await derived(p);
 		return p;
 	};
-	const derived = p => p.waitForFunction(() => /choices|already/.test(document.querySelector('#derived').textContent));
+	const derived = p => p.waitForFunction(() => !/Working out/.test(document.querySelector('#derived').textContent) && document.querySelector('#examples button'));
 	const shot = async (p, name) => { if (shots) await p.screenshot({ path: path.join(shots, name + '.png') }); };
 	const config = p => p.$$eval('#config .l', e => e.map(x => x.textContent).join('\n'));
 	const p = await open({ viewport: { width: 1440, height: 900 } });
 	await shot(p, 'examples');
 
-	// from an example, tweaked against it
-	await p.fill('#example', 'SELECT a.id,\n       a.name\nFROM t a\nWHERE a.x = 1;\n');
-	await p.waitForFunction(() => /KEYWORDS in capitals/.test(document.querySelector('#words').textContent) && /First column/.test(document.querySelector('#words').textContent));
+	// a first example: what is behind it is shown, and nothing is taken before the button
+	const settled = async q => { await q.waitForTimeout(60); await q.waitForFunction(() => !/Working out/.test(document.querySelector('#derived').textContent)); await q.waitForTimeout(40); };
+	const paste = async (q, text) => { await q.click('#add'); await q.fill('#example', text); await q.waitForTimeout(260); await settled(q); };
+	const wants = q => q.$$eval('#derived .changes li', e => e.map(x => [x.querySelector('input').id.slice(5), x.querySelector('input').checked, x.textContent]));
+	const rows = q => q.$$eval('#examples button', e => e.map(x => x.querySelector('.cell.no') ? 'no' : 'yes').join(' '));
+	const A = 'SELECT a.id,\n       a.name\nFROM t a\nWHERE a.x = 1\n  AND a.y = 2;\n';
+	await paste(p, A);
+	need((await wants(p)).some(w => w[0] === 'keyword-case' && w[1]), 'the first example asks for capitals');
+	need(!/^keyword-case/m.test(await config(p)), 'nothing changes before the button');
+	await p.click('#update');
+	await settled(p);
+	need(/^keyword-case = "upper"/m.test(await config(p)) && await rows(p) === 'yes', 'the style is updated, the example is a test');
+	// one that adds to it: only what is new changes, and the earlier one stays right
+	await paste(p, 'SELECT a.id\nFROM t a\nINNER JOIN b\n    ON b.id = a.id;\n');
+	need(JSON.stringify((await wants(p)).map(w => w.slice(0, 2))) === '[["align.join-on",true]]', 'one change: ' + JSON.stringify(await wants(p)));
+	need(/not affected/.test(await p.textContent('#derived')), 'it says that the others are not affected');
+	await shot(p, 'adds');
+	await p.click('#update');
+	await settled(p);
+	need(await rows(p) === 'yes yes', 'both are right');
+	// one that contradicts them: nothing goes in unasked, and it says whom it breaks when asked
+	await paste(p, 'select a.id\n     , a.name\nfrom t a\nwhere a.x = 1;\n');
+	const w = await wants(p);
+	need(w.length > 1 && w.every(x => !x[1]) && w.some(x => /say otherwise: example-1.sql/.test(x[2])), 'contradictions are not ticked: ' + JSON.stringify(w));
+	need(!await p.$('#update'), 'no button to press by mistake');
+	await shot(p, 'contradicts');
+	await p.click('#tick-all');
+	await settled(p);
+	need(/This breaks 2 earlier examples/.test(await p.textContent('#derived')) && /anyway/.test(await p.textContent('#update')), 'it says what it breaks');
+	await p.click('#update');
+	await settled(p);
+	need(await rows(p) === 'no no yes', 'the regression shows: ' + await rows(p));
+	// back to the good one, by its button; the text is waiting again after an undo; the history keeps them all
+	await p.click('#undo');
+	await settled(p);
+	need(/a\.id\n     , a\.name/.test(await p.inputValue('#example')), 'undo gives the text back');
+	await p.click('#redo');
+	await settled(p);
+	await p.click('#last-good');
+	await settled(p);
+	need(await rows(p) === 'yes yes', 'back to the last good style');
+	await p.click('#tab-history');
+	need(await p.$$eval('#versions li', e => e.length) === 4, 'the history has all four');
+	await shot(p, 'history');
+	await p.click('#tab-tests');
+	// mixed case would pass if it were not checked at all: not without asking
+	await paste(p, 'SELECT a.id\nfrom t a;\nselect b.id\nFROM b;\n');
+	need((await wants(p)).every(x => !x[1] || !/no longer checked/.test(x[2])), 'nothing stops being checked unasked');
+	await p.click('#discard');
+	// tweaks by hand, and everything after a reload
 	await p.click('label:has(#opt-keyword-case-lower)');
 	await p.waitForFunction(() => /You set this.*disagree/.test(document.querySelector('#opt-keyword-case-why').textContent));
+	need(await rows(p) === 'no no', 'a tweak shows what it breaks');
 	await p.click('#advanced summary');
 	await p.fill('#opt-align-join-on', '3');
 	await p.waitForFunction(() => /^align\.join-on = 3 /m.test([...document.querySelectorAll('#config .l')].map(x => x.textContent).join('\n')));
 	await p.click('#reset');
 	await p.waitForFunction(() => !/You set/.test(document.querySelector('#options').textContent));
+	await p.click('#add');
+	await p.fill('#example', 'select waiting\n');
+	await p.waitForTimeout(450);
+	await p.reload();
+	await settled(p);
+	need((await rows(p)).startsWith('yes yes') && await p.inputValue('#example') === 'select waiting\n', 'a reload keeps the examples and the text that waits');
+	await p.click('#discard');
 
 	// from a file: errors with their place, what the page does not use is kept
 	await p.click('#tab-file');
@@ -58,6 +113,7 @@ const need = (ok, what) => { if (!ok) { failed.push(what); console.log('FAIL', w
 	await p.waitForSelector('#card-0');
 	await shot(p, 'pick');
 	let k = 0;
+	await p.uncheck('#from-examples');
 	for (; k < 60 && await p.$('#card-0'); k++) {
 		const names = await p.$$eval('.duel .name', e => e.map(x => x.textContent));
 		need(names[0] !== names[1], `two names at question ${k}: ${names}`);
@@ -90,11 +146,26 @@ const need = (ok, what) => { if (!ok) { failed.push(what); console.log('FAIL', w
 	const v = await open({ viewport: { width: 1000, height: 800 } }, pathToFileURL(host).href, () => { window.said = []; window.acquireVsCodeApi = () => ({ postMessage: m => window.said.push(m) }); document.addEventListener('DOMContentLoaded', () => document.body.classList.add('vscode-dark')); });
 	fs.rmSync(host);
 	need(await v.evaluate(() => said.some(m => m.type === 'ready')), 'the panel says it is ready');
-	await v.evaluate(() => postMessage({ type: 'open', name: 'a.sql', text: 'SELECT a\n     , b\nFROM t;\n', toml: '', dialect: 'pg', template: false }, '*'));
-	await v.waitForFunction(() => /Commas at the start/.test(document.querySelector('#words').textContent) && !/example of ours/.test(document.querySelector('#derived').textContent));
+	await v.evaluate(() => postMessage({ type: 'open', text: 'SELECT a\n     , b\nFROM t;\n', toml: 'dialect = "pg"\nkeyword-case = "upper"\n', examples: [{ name: 'a.sql', text: 'SELECT a\nFROM t;\n' }], history: '', dialect: 'pg', template: false }, '*'));
+	await v.waitForFunction(() => document.querySelector('#want-comma'));
+	await v.click('#host-save');
+	need(!await v.evaluate(() => said.some(m => m.type === 'save')) && /not in the style/.test(await v.textContent('#unsaved')), 'a text that waits is not left out unseen');
+	await v.click('#update');
+	await settled(v);
+	need(/Commas/.test(await v.textContent('#unsaved')), 'what is not saved yet is listed');
+	await v.waitForTimeout(6100);
 	await v.click('#host-save');
 	const saved = await v.evaluate(() => said.find(m => m.type === 'save'));
-	need(saved && /^dialect = "pg"$/m.test(saved.toml) && /^comma = "leading"/m.test(saved.toml), 'the panel hands over the file');
+	need(saved && /^dialect = "pg"$/m.test(saved.toml) && /^comma = "leading"/m.test(saved.toml) && saved.examples.length === 2, 'the panel hands over the file and the examples');
+	const history = await v.evaluate(() => said.filter(m => m.type === 'history').pop().json);
+	await v.evaluate(version => postMessage({ type: 'saved', version }, '*'), saved.version);
+	await v.waitForFunction(() => document.querySelector('#unsaved').hidden);
+	// opened again after somebody changed the file: what is there counts, and the history goes on
+	await v.evaluate(history => postMessage({ type: 'open', text: '', toml: 'dialect = "pg"\nkeyword-case = "lower"\n', examples: [{ name: 'a.sql', text: 'SELECT a\nFROM t;\n' }], history, dialect: 'pg', template: false }, '*'), history);
+	await v.waitForFunction(() => document.querySelector('#examples .cell.no') && !document.querySelector('#last-good').hidden);
+	await v.click('#last-good');
+	await settled(v);
+	need(/^comma = "leading"/m.test(await config(v)) && await rows(v) === 'yes yes', 'a good style from before comes back');
 	need(await v.evaluate(() => document.documentElement.dataset.theme) === 'dark', 'the theme of VS Code');
 	await shot(v, 'panel');
 

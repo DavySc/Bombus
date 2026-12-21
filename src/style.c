@@ -14,7 +14,11 @@ static const char *const names_list[] = { "keep", "vertical", NULL };
 static const char *const names_first[] = { "own-line", "same-line", NULL };
 static const char *const names_on[] = { "own-line", "join-line", NULL };
 static const char *const names_then[] = { "keep", "own-line", "when-line", NULL };
-static const char *const names_cond[] = { "right", "indent", "under", NULL };
+static const char *const names_cond[] = { "right", "indent", "under", "operand", NULL };
+static const char *const names_word[] = { "same-line", "own-line", NULL };
+static const char *const names_gap[] = { "space", "none", NULL };
+static const char *const names_ctes[] = { "first", "with", NULL };
+static const char *const names_rows[] = { "insert", "first", NULL };
 static const char *const names_hang[] = { "hang", "item", NULL };
 static const char *const names_blank[] = { "remove", "keep", NULL };
 static const char *const names_eol[] = { "keep", "lf", "crlf", NULL };
@@ -53,7 +57,7 @@ static const Rule rules[BM_RULE_COUNT] = {
 };
 #undef RULE
 _Static_assert((int)BM_RULE_COUNT <= (int)BMS_RULE_SLOTS, "a severity slot for every rule");
-_Static_assert(offsetof(BmStyle, reserved) + 2 == sizeof(BmStyle), "no padding at the end of BmStyle");
+_Static_assert(offsetof(BmStyle, reserved0) + 1 == offsetof(BmStyle, long_line) && offsetof(BmStyle, reserved) + 2 == sizeof(BmStyle), "no padding in BmStyle");
 
 const BmDelta bm_deltas[D_COUNT] = {
 #define DELTA(slot, cols, follows, text, other) [slot] = { cols, DF_##follows, text, other },
@@ -134,7 +138,7 @@ static int read_style(const BmStyle *from, BmStyle *s, BmOptionsError *err)
 	memcpy(s, from, from->size < sizeof *s ? from->size : sizeof *s);
 	s->size = sizeof *s;
 	for (size_t i = 0; i < NOPTS; i++) if (!valid(&opts[i], field(s, &opts[i]))) return refuse(err, opts[i].key, "not a value this option takes");
-	if (s->reserved[0] || s->reserved[1]) return refuse(err, "style", "an option this version of the library does not know");
+	if (s->reserved0 || s->reserved[0] || s->reserved[1]) return refuse(err, "style", "an option this version of the library does not know");
 	for (size_t i = BMS_L_EXEC + 1; i < BMS_L_SLOTS; i++) if (s->list_form[i]) return refuse(err, "lists", "a list this version of the library does not know");
 	for (size_t i = 0; i < BMS_RULE_SLOTS; i++)
 		if (s->severity[i] && (i >= BM_RULE_COUNT || rules[i].cls == PROBLEM || !rules[i].name)) return refuse(err, "lint", "a severity for a rule that has none to set");
@@ -155,7 +159,12 @@ int bm_style_resolve(const BmOptions *o, Style *st, BmOptionsError *err)
 	st->casing[WC_FUNCTION] = (uint8_t)VAL(function_case);
 	st->casing[WC_TYPE] = (uint8_t)VAL(type_case);
 	st->lead = VAL(comma) == BMS_COMMA_LEADING;
-	st->hang = VAL(leading_comma) == BMS_HANG ? 2 : 0;   /* the comma and its space */
+	st->comma_w = VAL(comma_space) == BMS_COMMA_TIGHT ? 1 : 2;
+	st->hang = VAL(leading_comma) == BMS_HANG ? st->comma_w : 0;
+	st->where_alone = VAL(where_first) == BMS_WORD_ALONE;
+	st->set_alone = VAL(set_first) == BMS_WORD_ALONE;
+	st->ctes_with = VAL(align_ctes) == BMS_CTES_WITH;
+	st->rows_first = VAL(align_values) == BMS_ROWS_FIRST;
 	st->first_on_line = VAL(first_item) == BMS_FIRST_ON_LINE;
 	st->on_join = VAL(join_on) == BMS_ON_JOIN_LINE;
 	st->then = (uint8_t)VAL(case_then);
@@ -163,6 +172,7 @@ int bm_style_resolve(const BmOptions *o, Style *st, BmOptionsError *err)
 	st->cond_on = (uint8_t)VAL(join_conditions);
 	st->max_blank = (uint8_t)VAL(max_blank_lines);
 	st->blank_in_blocks = VAL(blank_in_blocks) == BMS_BLANK_KEEP;
+	st->blank_in_queries = VAL(blank_in_queries) == BMS_BLANK_KEEP;
 	st->eol = (uint8_t)VAL(eol);
 	st->final_newline = VAL(final_newline) == BMS_FINAL_ALWAYS;
 	for (size_t i = 0; i <= BMS_L_EXEC; i++) st->vertical[i] = VAL(list_form[i]) == BMS_LIST_VERTICAL;
@@ -172,6 +182,7 @@ int bm_style_resolve(const BmOptions *o, Style *st, BmOptionsError *err)
 		int d = 0;
 		switch (bm_deltas[i].follows) {
 		case DF_UNIT: d = st->unit; break;
+		case DF_JOIN: d = VAL(align_join) - 1; break;
 		case DF_ON: d = VAL(align_on) - 1; break;
 		case DF_NESTED: d = VAL(align_nested) - 1; break;
 		case DF_PARAM: d = VAL(align_params) - 1; break;

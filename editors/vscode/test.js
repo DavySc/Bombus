@@ -91,7 +91,7 @@ ext.activate({ subscriptions: [], workspaceState: { get: k => store[k], update: 
 	const ext2 = require(EXT);
 	d = doc("select '😀', a   from T\nselect 1 raiseerror('x')\n");
 	vscode.workspace.textDocuments = [d];
-	ext2.activate({ subscriptions: [], workspaceState: { get: k => store[k], update: async () => {} } });
+	ext2.activate({ subscriptions: [], workspaceState: { get: k => store[k], update: async (k, v) => { store[k] = v; } } });
 	await new Promise(r => setTimeout(r, 1500));
 	const list = sets.get('mem:1') || [];
 	const show = list.map(x => `${x.range.start.line}:${x.range.start.character} ${x.severity} ${x.code}`);
@@ -248,15 +248,33 @@ ext.activate({ subscriptions: [], workspaceState: { get: k => store[k], update: 
 		const nonce = /script-src 'nonce-(\w+)' 'wasm-unsafe-eval'; worker-src blob:">/.exec(page.webview.html)[1];
 		assert(!/<script(?! nonce=")/.test(page.webview.html) && page.webview.html.split(`<script nonce="${nonce}"`).length === 4, 'every script has the nonce');
 		await page.say({ type: 'ready' });
-		assert.deepStrictEqual(page.sent, [{ type: 'open', name: path.basename(file), text: example, toml: 'dialect = "pg"\nkeyword-case = "upper"\n', dialect: 'pg', template: false }]);
-		const now = () => fs.readFileSync(path.join(ws, 'bombus.toml'), 'utf8');
-		await page.say({ type: 'save', toml: 'comma = "leading"\n' });
-		assert(/upper/.test(now()), 'not replaced without a yes');
+		const first = 'dialect = "pg"\nkeyword-case = "upper"\n', own = '# the code style of this folder, for bombus\ncomma = "leading"\n';
+		assert.deepStrictEqual(page.sent, [{ type: 'open', text: example, toml: first, examples: [], history: '', dialect: 'pg', template: false }]);
+		const now = () => fs.readFileSync(path.join(ws, 'bombus.toml'), 'utf8'), eg = f => path.join(ws, '.bombus', 'examples', f);
+		const save = (toml, examples, version = 1) => page.say({ type: 'save', version, toml, examples: examples.map(([name, text]) => ({ name, text })) });
+		await save(own, []);
+		assert(/upper/.test(now()), 'a file by hand is not replaced without a yes');
 		answers.push('Replace');
-		await page.say({ type: 'save', toml: 'comma = "leading"\n' });
-		assert.strictEqual(now(), 'comma = "leading"\n');
-		for (const bad of [null, { type: 'save' }, { type: 'save', toml: 1 }, { type: 'run', toml: 'x' }]) await page.say(bad);
-		assert.strictEqual(now(), 'comma = "leading"\n');
+		await save(own, [['a.sql', 'select 1\n'], ['b.sql', 'select 2\n']]);
+		assert.strictEqual(now(), own);
+		assert.strictEqual(fs.readFileSync(eg('a.sql'), 'utf8'), 'select 1\n');
+		assert.deepStrictEqual(page.sent.pop(), { type: 'saved', version: 1 });
+		await save(own + 'x', [['a.sql', 'select 1\n']], 2);   // its own file, unchanged on disk: no question; the example that went is gone
+		assert(now().endsWith('x') && fs.existsSync(eg('a.sql')) && !fs.existsSync(eg('b.sql')));
+		fs.writeFileSync(eg('a.sql'), 'select 3\n'), fs.writeFileSync(eg('theirs.sql'), 'select 4\n');   // somebody else was here
+		await save(own, [['a.sql', 'select 1\n']]);
+		assert(now().endsWith('x') && fs.readFileSync(eg('a.sql'), 'utf8') === 'select 3\n', 'what changed on disk is not replaced without a yes');
+		await page.say({ type: 'history', json: '{"v":2}' });
+		answers.push('Show what is there');
+		await save(own, [['a.sql', 'select 1\n']]);
+		const again = page.sent.pop();
+		assert.deepStrictEqual([again.type, again.toml, again.examples.map(e => e.name), again.history, again.text], ['open', own + 'x', ['a.sql', 'theirs.sql'], '{"v":2}', '']);
+		await save(own, [['a.sql', 'select 1\n'], ['theirs.sql', 'select 4\n']]);
+		assert(now() === own && fs.readFileSync(eg('a.sql'), 'utf8') === 'select 1\n');
+		for (const bad of ['../x.sql', 'x/y.sql', 'x.js', '.sql', 'a\\b.sql']) { await save('bad', [[bad, 'x']]); assert.strictEqual(now(), own, bad); }
+		for (const bad of [null, { type: 'save' }, { type: 'save', toml: 1 }, { type: 'save', toml: 'x' }, { type: 'run', toml: 'x' }]) await page.say(bad);
+		assert.strictEqual(now(), own);
+		messages.length = 0;
 		if (process.platform !== 'win32') {   // a link out of the folder is neither read nor written
 			fs.rmSync(path.join(ws, 'bombus.toml'));
 			put('victim', 'precious');
@@ -266,8 +284,18 @@ ext.activate({ subscriptions: [], workspaceState: { get: k => store[k], update: 
 			await p2.say({ type: 'ready' });
 			assert.strictEqual(p2.sent[0].toml, '');
 			answers.push('Replace');
-			await p2.say({ type: 'save', toml: 'x' });
+			await p2.say({ type: 'save', toml: 'x', examples: [] });
 			assert.strictEqual(fs.readFileSync(path.join(ws, '..', 'victim'), 'utf8'), 'precious');
+			fs.rmSync(path.join(ws, 'bombus.toml')), fs.rmSync(path.join(ws, '.bombus'), { recursive: true });
+			fs.mkdirSync(path.join(ws, '..', 'out')), fs.symlinkSync(path.join(ws, '..', 'out'), path.join(ws, '.bombus'));
+			await p2.say({ type: 'save', toml: 'x', examples: [{ name: 'a.sql', text: 'x' }] });
+			assert.deepStrictEqual(fs.readdirSync(path.join(ws, '..', 'out')), [], 'no example leaves the folder');
+			fs.rmSync(path.join(ws, '.bombus'));
+			fs.symlinkSync(path.join(ws, '..', 'not-there.toml'), path.join(ws, 'bombus.toml'));   // a broken link out of the folder
+			await p2.say({ type: 'save', toml: 'x', examples: [] });
+			assert(!fs.existsSync(path.join(ws, '..', 'not-there.toml')), 'nothing is written through a broken link');
+			fs.rmSync(path.join(ws, 'bombus.toml'));
+			put('ws/bombus.toml', '');
 			answers.length = 0;
 		}
 		fs.rmSync(path.join(ws, 'bombus.toml'));

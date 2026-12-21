@@ -160,7 +160,7 @@ void bm_blank_rules(Bm *m, const Layout *l, BmVerdict v, void *ctx)
 		else if (f->tf[i] & TF_CLOSER) v(ctx, i, V_NO_BLANK, "blank line before end");
 	}
 	/* no blank line inside a query statement, except around its top-level UNION */
-	for (size_t i = 0; i < m->nn; i++) {
+	for (size_t i = 0; i < m->nn && !m->st.blank_in_queries; i++) {
 		const Node *n = &m->n[i];
 		int k = n->kind;
 		if (k != N_QUERY_STMT && k != N_INSERT && k != N_UPDATE && k != N_DELETE && k != N_MERGE && k != N_DECLARE_CURSOR) continue;
@@ -209,7 +209,7 @@ static void list_breaks(B *b, size_t kw, size_t i, int ik, int first, const char
 		if (nth++ == 0) {
 			if (fixed_break(b, s)) continue;
 			if (first == FIRST_ALONE && !on_new_line(b, s)) verdict(b, s, V_BREAK, first_why);
-			if (first == FIRST_ON_LINE && on_new_line(b, s)) verdict(b, s, V_JOIN_CHOICE, first_why);
+			if (first == FIRST_ON_LINE && b->f->mode[s] == MODE_CHECK && !bm_kept_gap(m, b->f, s) && on_new_line(b, s)) verdict(b, s, V_JOIN_CHOICE, first_why);
 			continue;
 		}
 		need_item(b, prev_sig(m, s), s, inline_ ? "a list of two items or more: one item per line" : "a list over more lines: one item per line");
@@ -416,7 +416,7 @@ void bm_break_rules(Bm *m, const Layout *l, BmVerdict v, void *ctx)
 			break;
 		}
 		case N_DECLARE: list_breaks(&b, kw, i, N_VAR_DECL, FIRST_EITHER, NULL, m->st.vertical[BMS_L_DECLARE]); break;
-		case N_SET_LIST: list_breaks(&b, kw, i, N_ASSIGN, FIRST_ON_LINE, "a vertical set list: the first assignment on the set line", m->st.vertical[BMS_L_SET]); break;
+		case N_SET_LIST: list_breaks(&b, kw, i, N_ASSIGN, m->st.set_alone ? FIRST_ALONE : FIRST_ON_LINE, m->st.set_alone ? "a vertical set list: set alone on its line" : "a vertical set list: the first assignment on the set line", m->st.vertical[BMS_L_SET]); break;
 		case N_EXEC: list_breaks(&b, kw, i, N_EXEC_ARG, FIRST_ALONE, "vertical exec parameters: the first on its own line", m->st.vertical[BMS_L_EXEC]); break;
 		case N_SETOP: {
 			if (!spans_lines(&b, i)) break;
@@ -484,7 +484,8 @@ void bm_break_rules(Bm *m, const Layout *l, BmVerdict v, void *ctx)
 			break;
 		case N_WHERE: case N_HAVING: case N_ON: {
 			size_t s = next_sig(m, kw + 1);
-			if (s < n->z && on_new_line(&b, s) && !fixed_break(&b, s)) verdict(&b, s, V_JOIN, "the first condition on the line of its where/having/on");
+			if (m->st.where_alone && n->kind != N_ON) { if (s < n->z && clause_query_spans(&b, i)) need_line(&b, s, "the first condition of a query over more lines: where or having alone on its line"); }
+			else if (s < n->z && on_new_line(&b, s) && !fixed_break(&b, s)) verdict(&b, s, V_JOIN, "the first condition on the line of its where/having/on");
 			if (clause_query_spans(&b, i)) CHILDREN(ch, i) cond_breaks(&b, ch);
 			break;
 		}

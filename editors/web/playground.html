@@ -54,6 +54,7 @@ h1 { margin: 0; font-size: clamp(26px, 3vw, 38px); font-weight: 750 }
 button, select, input, textarea { font: inherit; color: inherit }
 button { cursor: pointer; min-height: 44px; padding: 8px 16px; border: 1.5px solid var(--edge); border-radius: 10px; background: transparent; font-weight: 600 }
 button:hover { border-color: currentColor }
+button:disabled { opacity: .4; cursor: default }
 button.main { background: var(--honey); color: var(--on-honey); border-color: var(--honey) }
 button.link { border: 0; padding: 8px 4px; text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px }
 button.link:hover { text-decoration-thickness: 2px }
@@ -76,9 +77,37 @@ textarea { font-family: var(--mono); display: block; width: 100%; padding: 4px 0
 .chips { display: flex; flex-wrap: wrap; gap: 6px; flex: none; max-height: 98px; overflow: auto }
 .chips button { padding: 6px 12px; font-weight: 500; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .chips button[aria-pressed=true] { background: var(--honey); border-color: var(--honey); color: var(--on-honey); font-weight: 600 }
-.say { font-size: 14px; line-height: 1.45; flex: none; max-height: 34%; overflow: auto; max-width: none; margin: 0; border-top: 1px solid var(--line); padding-top: 8px }
+.say { font-size: 14px; line-height: 1.45; flex: none; max-height: 70%; overflow: auto; max-width: none; margin: 0; border-top: 1px solid var(--line); padding-top: 8px }
 .say strong { font-weight: 700 }
+#derived .stay button { padding: 6px 12px; min-height: 40px; font-size: 14px } .stay #discard { border: 0; padding-inline: 4px; text-decoration: underline; text-underline-offset: 3px }
+.stay { position: sticky; bottom: 0; background: var(--bg); padding: 8px 0 2px; margin-top: 4px }
 .error { color: var(--bad); font-weight: 600 }
+.score { font-size: 17px; font-weight: 700; margin: 0 0 6px }
+.tests { list-style: none; margin: 0 0 8px; padding: 0; max-height: 156px; overflow: auto; border-block: 1px solid var(--line) }
+.tests button { display: flex; gap: 10px; align-items: center; width: 100%; min-height: 40px; padding: 4px 8px; border: 0; border-radius: 0; text-align: left; font-weight: 500; font-size: 15px }
+.tests li + li { border-top: 1px solid var(--line) }
+.tests button:hover, .tests button[aria-current=true] { background: #2b2719 }
+.tests .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.tests .cell { flex: none; width: 14px; height: 16px; background: var(--honey); clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%) }
+.tests .cell.no { background: var(--bad) }
+.tests .cell.new { background: var(--edge) }
+.tests .to { color: var(--soft); font-size: 14px } .tests .worse { color: var(--bad); font-weight: 700 } .tests .better { color: var(--honey); font-weight: 700 }
+.lead { font-size: 16px; font-weight: 700; margin: 0 }
+.changes { list-style: none; margin: 8px 0; padding: 0 }
+.changes li { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 2px 10px; align-items: center; padding: 8px 10px; background: var(--field) }
+.changes li + li { margin-top: 3px } .changes li:first-child { border-radius: 10px 10px 0 0 } .changes li:last-child { border-radius: 0 0 10px 10px } .changes li:only-child { border-radius: 10px }
+.changes li.on { background: #ffe9a6 }
+.changes label { cursor: pointer; font-size: 15px; display: flex; flex-wrap: wrap; gap: 0 8px; min-height: 28px; align-items: center }
+.changes .to { font-weight: 700; background: var(--honey); padding: 1px 8px; border-radius: 6px } .changes li:not(.on) .to { background: none; box-shadow: inset 0 0 0 1.5px var(--edge) }
+.changes .eg, .changes .but { grid-column: 2; font-size: 13px } .changes .but { color: var(--bad); font-weight: 600 }
+.changes .eg pre { font-size: 12.5px; line-height: 1.4; overflow-x: auto } .changes .eg s { opacity: .65 }
+.versions { list-style: none; margin: 0; padding: 0; overflow: auto; flex: 1 }
+.versions li { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; gap: 2px 12px; align-items: center; padding: 10px 8px; border-top: 1px solid var(--line) }
+.versions li[aria-current=true] { background: #2b2719 }
+.versions .cell { width: 14px; height: 16px; background: var(--honey); clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%) } .versions .cell.no { background: var(--bad) }
+.versions .what { font-weight: 600; font-size: 15px } .versions .more { grid-column: 2; font-size: 14px; color: var(--soft) } .versions button { min-height: 40px; padding: 4px 12px; font-size: 14px }
+.words button.next { background: #fff; color: #17140d; box-shadow: inset 0 0 0 2.5px #17140d } .words button.next s { font-weight: 400; margin-right: 4px }
+.opt.asked { outline: 3px solid var(--honey); outline-offset: 10px; border-radius: 2px }
 .places { margin: 4px 0 0; padding: 0; list-style: none }
 .places button { min-height: 32px; padding: 2px 8px 2px 0; font-size: 14px }
 .hint { font-size: 14px; color: var(--soft); margin: 4px 0 0; flex: none; max-width: none }
@@ -98,7 +127,9 @@ pre .tab { background: linear-gradient(var(--edge), var(--edge)) 2px 50% / calc(
 /* the style in words */
 .foot { display: flex; gap: 12px 24px; align-items: flex-start }
 .foot > .words { flex: 1 }
-#host-save { flex: none; margin-top: 22px; background: #17140d; color: #fff; border-color: #17140d; padding-inline: 22px; font-size: 17px }
+.acts { flex: none; margin-top: 22px; display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; max-width: 420px }
+.acts button { border-color: #17140d } #unsaved { flex-basis: 100%; font-size: 14px; text-align: right }
+#host-save { background: #17140d; color: #fff; border-color: #17140d; padding-inline: 22px; font-size: 17px }
 #host-save:hover { background: #3a3220 }
 .words { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 10px; margin-top: 22px }
 .words h2 { margin-right: 8px }
@@ -168,7 +199,7 @@ footer { padding: 0 var(--pad-r) 40px var(--pad-l); font-size: 14px; color: var(
 	.brand svg { width: 58px; height: 46px }
 }
 @media (max-width: 560px) {
-	.foot { flex-direction: column } #host-save { margin-top: 0 }
+	.foot { flex-direction: column } .acts { margin-top: 0; justify-content: flex-start; max-width: none } #unsaved { text-align: left }
 	.stage { padding-bottom: 26px }
 	.brand p { font-size: 15px; line-height: 1.35 }
 	.sheet { padding-inline: 14px; height: 500px } #ways { height: 540px }
@@ -189,7 +220,7 @@ footer { padding: 0 var(--pad-r) 40px var(--pad-l); font-size: 14px; color: var(
 			<clipPath id="body"><path d="M8 45C5 33 18 24 38 24s33 8 34 20c0 6-4 9-9 10-6 5-14 8-24 8C22 62 11 56 8 45Z"/></clipPath>
 			<g clip-path="url(#body)"><path fill="#17140d" d="M0 0h84v66H0z"/><path d="M17 22q-9 20-1 44H0V22Z" fill="#fffaf0"/><path d="M32 20q-8 22 0 46h-8q-8-24 0-46Z" fill="#f29f05"/><path d="M60 20q8 20-2 46h-9q9-24 2-46Z" fill="#f29f05"/><path d="M5 52q32 14 68-4v18H5Z" fill="#000" fill-opacity=".22"/><path d="M14 33q20-9 44-4" fill="none" stroke="#fff" stroke-opacity=".28" stroke-width="3" stroke-linecap="round"/></g>
 			<circle cx="67" cy="41" r="2.3" fill="#fffaf0"/><path d="M64 28q3-8 9-8M69 31q5-6 10-4" fill="none" stroke="#17140d" stroke-width="2" stroke-linecap="round"/></g></svg>
-		<div><h1>Bombus style playground</h1><p>Show it SQL laid out the way you like. It works out your style and lays out everything else that way.</p></div>
+		<div><h1>Bombus style playground</h1><p>Show it SQL laid out the way you like. Each example teaches it your style, and stays as a test of it.</p></div>
 	</div>
 	<div class="modes">
 		<label>Dialect <select id="dialect"><option value="tsql">T-SQL</option><option value="pg">PostgreSQL</option><option value="db2">Db2 for i</option></select></label>
@@ -199,16 +230,15 @@ footer { padding: 0 var(--pad-r) 40px var(--pad-l); font-size: 14px; color: var(
 <div class="sheets">
 	<section id="ways" class="sheet" aria-label="Ways in">
 		<div class="tabs" role="tablist" aria-label="How to make the style">
-			<button role="tab" id="tab-examples" aria-controls="way-examples">Show examples</button>
+			<button role="tab" id="tab-examples" aria-controls="way-examples">Teach</button>
 			<button role="tab" id="tab-pick" aria-controls="way-pick">Pick</button>
 			<button role="tab" id="tab-file" aria-controls="way-file">From a file</button>
 		</div>
 		<div role="tabpanel" id="way-examples" aria-labelledby="tab-examples">
 			<div class="row between">
-				<div class="row"><button class="link small" id="open">Open files</button><button class="link small" id="add">Add another</button><button class="link small" id="remove">Remove this one</button><input type="file" id="files" accept=".sql,.txt" multiple hidden></div>
-				<label class="small">Try <select id="demo"></select></label>
+				<div class="row"><button class="link small" id="add">New example</button><button class="link small" id="open">Open files</button><button class="link small" id="remove">Remove this one</button><input type="file" id="files" accept=".sql,.txt" multiple hidden></div>
+				<label class="small" id="demo-row">Try <select id="demo"></select></label>
 			</div>
-			<div class="chips" id="examples" role="group" aria-label="Examples"></div>
 			<textarea id="example" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Well formatted SQL" placeholder="Paste SQL that is laid out well, or drop .sql files here"></textarea>
 			<div class="say" id="derived" aria-live="polite"></div>
 		</div>
@@ -224,12 +254,19 @@ footer { padding: 0 var(--pad-r) 40px var(--pad-l); font-size: 14px; color: var(
 	</section>
 	<section id="result" class="sheet" aria-label="Result">
 		<div class="tabs" role="tablist" aria-label="Result">
-			<button role="tab" id="tab-preview" aria-controls="out-preview">In your style</button>
+			<button role="tab" id="tab-tests" aria-controls="out-preview">Examples</button>
+			<button role="tab" id="tab-preview" aria-controls="out-preview">Other SQL</button>
 			<button role="tab" id="tab-config" aria-controls="out-config">bombus.toml</button>
+			<button role="tab" id="tab-history" aria-controls="out-history">History</button>
 		</div>
-		<div role="tabpanel" id="out-preview" aria-labelledby="tab-preview">
+		<div role="tabpanel" id="out-preview" aria-labelledby="tab-tests">
+			<div id="tests-head">
+				<div class="row between"><div class="score" id="score" aria-live="polite"></div><button class="link small" id="last-good" hidden>Back to the last good style</button></div>
+				<ul class="tests" id="examples"></ul>
+			</div>
 			<div class="row between">
-				<select id="source" aria-label="The SQL to lay out"><option value="sample">Some messy SQL</option><option value="example">My example</option><option value="other">Paste other SQL</option></select>
+				<select id="source" aria-label="The SQL to lay out"><option value="sample">Some messy SQL</option><option value="other">Paste other SQL</option></select>
+				<span class="small" id="which"></span>
 				<div class="row"><label class="check small"><input type="checkbox" id="originals"> Before</label><button class="link small" id="copy-sql">Copy the SQL</button></div>
 			</div>
 			<textarea id="other" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Other SQL to format" placeholder="Paste SQL to see it in this style" hidden></textarea>
@@ -237,12 +274,17 @@ footer { padding: 0 var(--pad-r) 40px var(--pad-l); font-size: 14px; color: var(
 			<div class="hint" id="changed" aria-live="polite"></div>
 		</div>
 		<div role="tabpanel" id="out-config" aria-labelledby="tab-config" hidden>
+			<p class="hint error" id="not-in" hidden>The text on the left is not in this style yet.</p>
 			<div class="row"><button class="main" id="copy">Copy bombus.toml</button><button id="download">Download</button><span class="small" id="copied" role="status"></span></div>
 			<div class="code" tabindex="0" role="region" aria-label="bombus.toml"><pre><code id="config"></code></pre></div>
 		</div>
+		<div role="tabpanel" id="out-history" aria-labelledby="tab-history" hidden>
+			<p class="hint">Every state of the style and its examples. Going back to one keeps the others.</p>
+			<ol class="versions" id="versions"></ol>
+		</div>
 	</section>
 </div>
-<div class="foot"><div class="words" id="words" aria-live="polite"></div><button id="host-save" hidden>Save bombus.toml</button></div>
+<div class="foot"><div class="words" id="words" aria-live="polite"></div><div class="acts"><button id="undo" hidden>Undo</button><button id="redo" hidden>Redo</button><button id="host-save" hidden>Save the style</button><div id="unsaved" aria-live="polite" hidden></div></div></div>
 </div>
 <main>
 	<section id="options" aria-labelledby="options-title">
@@ -257,13 +299,8 @@ footer { padding: 0 var(--pad-r) 40px var(--pad-l); font-size: 14px; color: var(
 		</details>
 	</section>
 
-	<section id="compare" aria-labelledby="compare-title">
-		<h2 id="compare-title">Three ways, compared</h2>
-		<p class="small soft" id="compare-note"></p>
-		<div class="scroll"><table><thead><tr><th scope="col">Option</th><th scope="col">Shown</th><th scope="col">File</th><th scope="col">Picked</th></tr></thead><tbody id="compare-rows"></tbody><tfoot id="compare-foot"></tfoot></table></div>
-	</section>
 </main>
-<footer><p>Everything runs in this page: no SQL leaves your browser. Only whitespace, line breaks and the case of keywords and built-in names ever change.</p></footer>
+<footer><p>Everything runs in this page, and it remembers your style and examples in this browser: no SQL leaves it. <button class="link" id="forget">Forget them and start over</button></p><p> Only whitespace, line breaks and the case of keywords and built-in names ever change.</p></footer>
 <script id="library">
 /*LIBRARY*/
 </script>
@@ -297,7 +334,7 @@ catch (e) { document.querySelector('main').replaceChildren(el('p', { className: 
 
 // ---- the formatter, and the derivation in a worker (it checks the examples some hundred times) ----
 
-let worker = null, workerBusy = false, workerJob = 0, workerFails = false;
+let workerFails = false;
 function makeWorker() {
 	const code = `${$('library').textContent}
 let mf; onmessage = async ({ data }) => {
@@ -309,22 +346,23 @@ let mf; onmessage = async ({ data }) => {
 	w.postMessage({ bytes });
 	return w;
 }
-// resolves to the result, or to null when a newer call replaced this one
-let replaced = () => {};
-function infer(texts, options) {
-	replaced();
-	const job = ++workerJob;
+// resolves to the result, or to null when a newer call for the same purpose replaced this one
+const lanes = {};
+function infer(lane, texts, options) {
+	const L = lanes[lane] = lanes[lane] || { worker: null, busy: false, job: 0, replaced() {} };
+	L.replaced();
+	const job = ++L.job;
 	return new Promise((resolve, reject) => {
-		const here = () => { workerFails = true; setTimeout(() => { if (job !== workerJob) return resolve(null); try { resolve(mf.infer(texts, options)); } catch (e) { reject(e); } }); };
-		replaced = () => resolve(null);
+		const here = () => { workerFails = true; setTimeout(() => { if (job !== L.job) return resolve(null); try { resolve(mf.infer(texts, options)); } catch (e) { reject(e); } }); };
+		L.replaced = () => resolve(null);
 		if (workerFails) return here();
 		try {
-			if (workerBusy) { worker.terminate(); worker = null; }
-			worker = worker || makeWorker();
-			workerBusy = true;
-			worker.onerror = e => { e.preventDefault(); worker = null; workerBusy = false; here(); };
-			worker.onmessage = ({ data }) => { if (data.job !== job) return; workerBusy = false; if (data.error) reject(new Error(data.error)); else resolve(data.result); };
-			worker.postMessage({ job, texts, options });
+			if (L.busy) { L.worker.terminate(); L.worker = null; }
+			L.worker = L.worker || makeWorker();
+			L.busy = true;
+			L.worker.onerror = e => { e.preventDefault(); L.worker = null; L.busy = false; here(); };
+			L.worker.onmessage = ({ data }) => { if (data.job !== job) return; L.busy = false; if (data.error) reject(new Error(data.error)); else resolve(data.result); };
+			L.worker.postMessage({ job, texts, options });
 		} catch { here(); }
 	});
 }
@@ -524,33 +562,50 @@ const STARTS = [
 	{ id: 'bombus', name: 'The Bombus style', style: {} },
 ];
 
-// ---- state: one style per way in (its base, and what the person changed on top) ----
+// ---- state: one style, and the examples it was learnt from, which are its tests ----
 
 const S = {
-	way: 'examples', dialect: 'tsql', template: false, demo: 'capitals', untouched: true,
-	examples: [{ name: 'Example 1', text: '' }], at: 0,
-	ways: { examples: { base: {}, tweaks: {} }, file: { base: {}, tweaks: {} }, pick: { base: {}, tweaks: {} } },
-	shown: null, derived: {}, stats: null,       // what the examples showed
+	way: 'examples', out: 'tests', dialect: 'tsql', template: false, demo: 'capitals', untouched: true,
+	examples: [], at: 0,                         // the saved ones; at: the one in the text box, or examples.length: a new one
+	text: '',                                    // what is in the text box
+	drafts: new Map(),                           // texts that are not tests yet, by the name of their example ('': a new one)
+	style: {}, hand: {},                         // the style; what was set by hand, with the value before that
+	refit: false,                                // a saved example that no longer passes asks for a change too
+	versions: [], trail: [], pos: -1,            // every state there was; the ones visited, for undo and redo
+	shown: null, derived: {},                    // what the saved examples show
+	proposal: null,                              // what the text in the box asks for: { want: [{ key, value, on, ... }], first, tokens }
 	kept: { lines: [], tables: '' },             // of a pasted file: what this page does not use
-	pick: { answers: [], skipped: [], fromExamples: false, undo: [] },
+	pick: { answers: [], skipped: [], onlyOpen: true, undo: [] },
 	other: '', source: 'sample', originals: false,
+	lastSaved: null,                             // in VS Code: the style and the examples on disk
 };
 const mode = () => ({ dialect: S.dialect, template: S.template });
-const styleOf = w => trim({ ...S.ways[w].base, ...S.ways[w].tweaks });
-const style = () => styleOf(S.way);
+const style = () => S.style;
 const value = (st, k) => k in st ? st[k] : byKey.get(k).default;
+const saved = () => S.examples[S.at];
+const pending = () => S.text.trim() !== '' && (!saved() || saved().text !== S.text);   // the box holds what is not a test yet
+const asking = () => pending() || S.refit;
 const texts = () => S.examples.map(e => e.text).filter(t => t.trim());
+// the saved examples with the text of the box in its place
+const withText = () => { const t = S.examples.map(e => e.text); t[S.at] = S.text; return t.filter(x => x.trim()); };
 
-// the places in the examples that are not in a style
-let costs = new Map(), costsOf = '';
-function cost(st) {
-	const now = JSON.stringify([texts(), mode()]);
-	if (now !== costsOf) costs = new Map(), costsOf = now;
-	const key = JSON.stringify(Object.entries(trim(st)).filter(([k]) => byKey.get(k).layout).sort());
-	if (!costs.has(key)) costs.set(key, texts().reduce((k, t) => k + mf.check(t, { ...mode(), style: st }).filter(f => f.severity !== 'error' || !PROBLEM.has(f.rule)).filter(f => !f.lint).length, 0));
-	return costs.get(key);
+// the places in the examples that are not in a style, and the lines of a text it changes; both are asked for often
+let memo = new Map();
+function once(key, f) {
+	if (memo.size > 4000) memo = new Map();
+	if (!memo.has(key)) memo.set(key, f());
+	return memo.get(key);
 }
+const layoutKey = st => JSON.stringify([Object.entries(trim(st)).filter(([k]) => byKey.get(k).layout).sort(), mode()]);
 const PROBLEM = new Set(['parse', 'unclosed', 'encoding', 'format', 'depth']);
+function costOf(list, st) {
+	const by = layoutKey(st);
+	return list.reduce((sum, t) => sum + once(`c${by}${t}`, () => mf.check(t, { ...mode(), style: st }).filter(f => !f.lint && !PROBLEM.has(f.rule)).length), 0);
+}
+const cost = st => costOf(texts(), st);
+function changedLines(t, st) {
+	return once(`l${layoutKey(st)}${t}`, () => { const d = diff(t, format(t, st).text); return Math.max(d.filter(l => l.kind === 'new').length, d.filter(l => l.kind === 'old').length); });
+}
 
 // ---- lines that changed ----
 
@@ -609,8 +664,7 @@ function format(text, st) { return mf.format(text, { ...mode(), style: st }); }
 const literal = v => typeof v === 'number' || /^\d+$/.test(v) ? String(v) : `"${v}"`;
 
 function evidence(k, v) {
-	if (S.way !== 'examples') return '';
-	if (k in S.ways.examples.tweaks) return 'set by hand';
+	if (k in S.hand) return 'set by hand';
 	const e = S.shown && S.shown[k];
 	if (!e || e.how === 'no') return '';
 	if (e.how === 'guessed') return 'not shown, guessed from the rest';
@@ -622,22 +676,22 @@ function toml() {
 	out.push('version = 1');
 	if (S.dialect !== 'tsql') out.push(`dialect = "${S.dialect}"`);
 	if (S.template) out.push('template = true');
-	if (S.way === 'file') out.push(...S.kept.lines.filter(l => !(st['indent.style'] === 'tab' && l.startsWith('tab-width '))));   // a tab is the indent's width
+	out.push(...S.kept.lines.filter(l => !(st['indent.style'] === 'tab' && l.startsWith('tab-width '))));   // a tab is the indent's width
 	out.push('');
-	if (S.way === 'examples' && S.stats) out.push(`# derived from ${n(texts().length, 'example')}: ${n(cost(st), 'place')} left that no option explains`);
-	if (S.way === 'pick') out.push(`# picked from ${n(S.pick.answers.length, 'pair')}`);
+	const same = texts().filter(t => !changedLines(t, st)).length;
+	if (texts().length) out.push(`# ${same} of ${n(texts().length, 'example')} ${same === 1 ? 'comes' : 'come'} out exactly as written`);
 	for (const o of OPTIONS) if (own.includes(o.key)) out.push(line(o.key, st[o.key], evidence(o.key, st[o.key])));
 	if (!own.length) out.push('# nothing differs from the Bombus style');
 	const rest = OPTIONS.filter(o => !own.includes(o.key)), doc = o => o.values ? o.values.join(', ') : `${o.min} to ${o.max}`;
 	const group = (title, list) => {
 		if (!list.length) return;
 		out.push('', `# ${title}`);
-		for (const o of list) out.push(`# ${o.doc} (${doc(o)})`, line(o.key, o.default, S.way === 'examples' ? evidence(o.key) : '', true));
+		for (const o of list) out.push(`# ${o.doc} (${doc(o)})`, line(o.key, o.default, evidence(o.key), true));
 	};
 	group('the other options, as they are in the Bombus style', rest.filter(o => o.layout && !o.advanced));
 	group('advanced', rest.filter(o => o.layout && o.advanced));
 	group('findings', rest.filter(o => !o.layout));
-	if (S.way === 'file' && S.kept.tables) out.push('', S.kept.tables);
+	if (S.kept.tables) out.push('', S.kept.tables);
 	return out.join('\n') + '\n';
 }
 
@@ -750,27 +804,29 @@ const TITLES = {
 	'lists.declare': 'Declared variables', 'lists.set': 'Assignments of an update', 'lists.exec': 'Parameters of an exec', 'case.then': 'The then of a case', 'align.conditions': 'Conditions of a where',
 	'align.join-conditions': 'Conditions of a join', 'align.join-on': 'An on under its join', 'align.nested-join': 'A join in a join', 'align.routine-parameters': 'Parameters of a routine',
 	'align.declare': 'Variables after the first', 'align.set': 'Assignments after the first', 'align.leading-comma': 'Where a leading comma stands', 'blank-lines.max': 'Blank lines in a row',
-	'blank-lines.in-blocks': 'Blank lines in a block', 'end-of-line': 'Line ends', 'final-newline': 'Line break at the end', 'lint.long-limit': 'Longest line', 'tsql.target-version': 'Oldest SQL Server',
+	'blank-lines.in-blocks': 'Blank lines in a block', 'blank-lines.in-queries': 'Blank lines in a query', 'clauses.where': 'The first condition', 'clauses.set': 'The first assignment', 'align.join': 'A join under its from',
+	'align.comma-space': 'After a leading comma', 'align.ctes': 'Later ctes', 'align.values': 'Later rows of values', 'end-of-line': 'Line ends', 'final-newline': 'Line break at the end', 'lint.long-limit': 'Longest line', 'tsql.target-version': 'Oldest SQL Server',
 };
 const titleOf = k => TITLES[k] || `Findings: ${k.slice(5)}`;
 // what a value looks like, said in a few words, for the row under the sheets
 function sayOf(k, v) {
 	const one = { 'indent.style=tab': 'Tabs', 'keyword-case=upper': 'KEYWORDS in capitals', 'keyword-case=keep': 'Keywords as typed', 'function-case=upper': 'FUNCTIONS in capitals', 'type-case=upper': 'TYPES in capitals', 'comma=leading': 'Commas at the start',
-		'lists.select=vertical': 'One column per line', 'lists.first-item=same-line': 'First column beside select', 'joins.on=join-line': 'ON beside its join', 'align.conditions=indent': 'AND one indent in', 'align.conditions=under': 'AND under WHERE',
-		'align.join-conditions=indent': 'Join conditions one indent in', 'align.join-conditions=under': 'Join conditions under ON', 'case.then=when-line': 'THEN beside its WHEN', 'case.then=own-line': 'THEN on its own line' }[`${k}=${v}`];
-	return one || (k === 'indent.width' ? `${n(v, 'space')} an indent`.replace('spaces', S.ways && value(style(), 'indent.style') === 'tab' ? 'columns' : 'spaces') : '');
+		'lists.select=vertical': 'One column per line', 'lists.first-item=same-line': 'First column beside select', 'joins.on=join-line': 'ON beside its join', 'align.conditions=indent': 'AND one indent in', 'align.conditions=under': 'AND under WHERE', 'align.conditions=operand': 'AND under the first condition', 'clauses.where=own-line': 'WHERE on its own line', 'clauses.set=own-line': 'SET on its own line', 'align.comma-space=none': 'No space after a leading comma', 'blank-lines.in-queries=keep': 'Blank lines in queries stay', 'align.ctes=with': 'CTEs under WITH',
+		'align.join-conditions=indent': 'Join conditions one indent in', 'align.join-conditions=under': 'Join conditions under ON', 'align.join-conditions=operand': 'Join conditions under the first', 'case.then=when-line': 'THEN beside its WHEN', 'case.then=own-line': 'THEN on its own line' }[`${k}=${v}`];
+	return one || (k === 'indent.width' ? `${n(v, 'space')} an indent`.replace('spaces', value(style(), 'indent.style') === 'tab' ? 'columns' : 'spaces') : '');
 }
 function renderWords() {
-	const st = style(), box = $('words'), chips = [];
+	const st = style(), box = $('words'), chips = [], next = asking() && S.proposal ? S.proposal.want.filter(w => w.on) : [];
 	let more = 0;
 	for (const o of OPTIONS) {
-		if (!(o.key in st)) continue;
-		const text = sayOf(o.key, st[o.key]);
+		const to = next.find(w => w.key === o.key);
+		if (!to && !(o.key in st)) continue;
+		const text = to ? say_(o.key, to.value) : sayOf(o.key, st[o.key]);
 		if (!text) { more++; continue; }
-		const e = S.way === 'examples' && !(o.key in S.ways.examples.tweaks) && S.shown && S.shown[o.key];
-		const b = el('button', { className: e && e.how === 'guessed' ? 'guess' : '' }, text);
+		const e = !(o.key in S.hand) && S.shown && S.shown[o.key];
+		const b = el('button', { className: to ? 'next' : e && e.how === 'guessed' ? 'guess' : '' }, ...(to ? [`${titleOf(o.key)}: `, S.proposal.first ? null : el('s', {}, say_(o.key, value(st, o.key))), el('b', {}, text)] : [text]));
 		b.onclick = () => { const r = rows.get(o.key); if (o.advanced) $('advanced').open = true; r.e.scrollIntoView({ block: 'center' }); (r.e.querySelector('input:checked, input[type=number], select') || r.e).focus({ preventScroll: true }); };
-		chips.push(b);
+		if (to) chips.splice(chips.findLastIndex(c => c.className === 'next') + 1, 0, b); else chips.push(b);   // what changes comes first
 	}
 	box.replaceChildren(el('h2', {}, 'Your style'), ...(chips.length ? chips : [el('p', {}, more ? '' : 'Exactly the Bombus style: nothing to set.')]), ...(more ? [el('p', {}, `and ${n(more, 'detail')}`)] : []));
 }
@@ -809,12 +865,10 @@ for (const o of OPTIONS) (o.layout ? o.advanced ? $('advanced-options') : $('bas
 
 // what the examples say of option k at value v, and who set it
 function whyOf(k, v, st) {
-	const o = byKey.get(k), way = S.ways[S.way], out = [];
+	const o = byKey.get(k), out = [];
 	const e = S.shown && texts().length ? S.shown[k] : null, shows = e && (e.how === 'shown' || e.how === 'mixed');
-	if (k in way.tweaks) out.push(el('strong', {}, 'You set this.'));
-	else if (S.way === 'file' && k in way.base) out.push('From the file.');
-	else if (S.way === 'pick' && S.pick.answers.some(a => a.key === k)) out.push('You picked this.');
-	if (!o.layout) { if (k in way.tweaks) out.push(undo(k)); return out; }
+	if (k in S.hand) out.push(el('strong', {}, 'You set this.'));
+	if (!o.layout) { if (k in S.hand) out.push(undo(k)); return out; }
 	if (e) {
 		const d = value(S.derived, k);
 		if (v === d) {
@@ -830,18 +884,22 @@ function whyOf(k, v, st) {
 			else out.push(el('span', { className: 'soft' }, shows ? `The examples show ${d}, and nothing in them is against ${v}.` : e.how === 'guessed' ? `Not shown in the examples (the guess was ${d}).` : 'Not shown in the examples: nothing in them disagrees.'));
 		}
 	}
-	if (k in way.tweaks) out.push(undo(k));
+	if (k in S.hand) out.push(undo(k));
 	return out;
 }
 function undo(k) {
 	const b = el('button', { className: 'link' }, 'Undo');
 	b.setAttribute('aria-label', `Undo ${k}`);
-	b.onclick = () => { delete S.ways[S.way].tweaks[k]; const c = rows.get(k).e.querySelector('input:checked, input[type=number], select'); render(); (c || document.body).focus(); };
+	b.onclick = () => { const was = S.hand[k]; tweak(k, was); const c = rows.get(k).e.querySelector('input:checked, input[type=number], select'); render(); (c || document.body).focus(); };
 	return b;
 }
 function tweak(k, v) {
-	const w = S.ways[S.way];
-	if (v === value(w.base, k)) delete w.tweaks[k]; else w.tweaks[k] = v;
+	if (S.untouched) S.examples = [], S.drafts.clear(), S.untouched = false, S.at = 0, S.text = $('example').value = '';   // from here on it is one's own; the values stay
+	if (!(k in S.hand)) S.hand[k] = value(S.style, k);
+	if (S.hand[k] === v) delete S.hand[k];
+	S.style = trim({ ...S.style, [k]: v });
+	commit(`Set ${titleOf(k)} by hand`, k);
+	if (asking()) proposeSoon();
 	render();
 }
 
@@ -852,125 +910,350 @@ function renderOptions() {
 		const r = rows.get(o.key), v = value(st, o.key);
 		r.show(v);
 		r.e.classList.toggle('set', o.key in st);
-		r.why.replaceChildren(...whyOf(o.key, v, st));
+		const ask = asking() && S.proposal && S.proposal.want.find(w => w.key === o.key);
+		r.e.classList.toggle('asked', !!ask);
+		r.why.replaceChildren(...(ask ? [el('strong', {}, `The new example asks for ${ask.value}.`)] : []), ...whyOf(o.key, v, st));
 		if ((o.advanced || !o.layout) && o.key in st) set++;
 	}
 	const total = OPTIONS.filter(o => o.advanced || !o.layout).length;
 	$('advanced-count').textContent = set ? `${set} of ${total} set` : `${total}, all as in the Bombus style`;
-	$('reset').hidden = !Object.keys(S.ways[S.way].tweaks).length;
+	$('reset').hidden = !Object.keys(S.hand).length;
 }
 
 // ---- preview and file ----
 
 const MAX_LINES = 1500;
+// with a new text in the box the right side shows what comes of it when its changes are taken
+const nextStyle = (skip) => trim({ ...style(), ...Object.fromEntries(S.proposal.want.filter(w => w.on && w.key !== skip).map(w => [w.key, w.value])) });
+const shownStyle = () => S.out === 'tests' && asking() && S.proposal ? nextStyle() : style();
 function renderPreview() {
-	const st = style();
-	const src = S.source === 'example' ? S.examples[S.at].text : S.source === 'sample' ? MESSY[S.dialect] : S.other;
-	$('other').hidden = S.source !== 'other';
+	const st = shownStyle(), tests = S.out === 'tests';
+	const src = tests ? S.text : S.source === 'sample' ? MESSY[S.dialect] : S.other;
+	$('tests-head').hidden = !tests, $('source').hidden = tests, $('which').hidden = !tests;
+	$('other').hidden = tests || S.source !== 'other';
+	$('which').textContent = !src.trim() ? '' : saved() ? saved().name : 'The new example';
 	document.documentElement.style.setProperty('--tab', value(st, 'indent.width'));
 	const r = format(src, st), d = noLast(diff(src, r.text));
 	const changed = d.filter(l => l.kind === 'new').length, gone = d.filter(l => l.kind === 'old').length;
 	const all = changed > 0 && !d.some(l => l.kind === '' && l.text.trim());   // every line is another: nothing to point at
-	const list = S.originals ? d : d.filter(l => l.kind !== 'old').map(l => all ? { ...l, kind: '' } : l);
+	const both = S.originals || (tests && changed + gone > 0 && !all);   // a test that fails shows what was there
+	const list = both ? d : d.filter(l => l.kind !== 'old').map(l => all ? { ...l, kind: '' } : l);
 	S.formatted = r.text;
 	$('preview').replaceChildren(...lines(list.slice(0, MAX_LINES)));
 	if (list.length > MAX_LINES) $('preview').append(el('span', { className: 'l old' }, `${list.length - MAX_LINES} more lines are not shown`));
-	const kept = r.findings.filter(f => PROBLEM.has(f.rule));
-	$('changed').replaceChildren(!src.trim() ? 'Nothing to format yet.' : all ? 'Same SQL, laid out again: only spaces, line breaks and capitals changed.' : changed || gone ? `${n(changed || gone, 'line')} ${(changed || gone) === 1 ? 'differs' : 'differ'} from ${S.source === 'example' ? 'the example' : 'the original'}, marked.` : `Every line is as in ${S.source === 'example' ? 'the example' : 'the original'}.`,
+	const kept = r.findings.filter(f => PROBLEM.has(f.rule)), lines_ = changed || gone;
+	$('changed').replaceChildren(!src.trim() ? (tests ? 'Paste an example on the left.' : 'Nothing to format yet.') : !lines_ ? (tests ? 'Exactly as written.' : 'Nothing to change.') : !tests || all ? 'Same SQL, laid out again: only spaces, line breaks and capitals changed.' : `${n(lines_, 'line')} ${lines_ === 1 ? 'comes' : 'come'} out differently, marked.`,
 		...(kept.length ? [el('span', { className: 'error' }, ` Kept as written from line ${kept[0].line}: ${kept[0].message}.`)] : []));
+	$('not-in').hidden = !pending() || S.untouched;
 	$('config').replaceChildren(...lines(noLast(toml().split('\n').map(text => ({ text, kind: '' }))), true));
 }
 
-function renderCompare() {
-	const all = ['examples', 'file', 'pick'], st = all.map(styleOf);
-	const keys = OPTIONS.filter(o => st.some(s => o.key in s));
-	$('compare').hidden = st.filter(s => Object.keys(s).length).length < 2;   // nothing to compare yet
-	const agree = keys.filter(o => new Set(st.map(s => value(s, o.key))).size === 1).length;
-	$('compare-note').textContent = keys.length ? `Of the ${n(keys.length, 'option')} that any of them sets, all three agree on ${agree}. A yellow line marks a value that is not the one your examples gave.` : 'All three are the Bombus style so far.';
-	$('compare-rows').replaceChildren(...keys.map(o => el('tr', {}, el('th', { scope: 'row' }, titleOf(o.key)), ...st.map((s, i) => el('td', { className: i && value(s, o.key) !== value(st[0], o.key) ? 'differs' : '' }, String(value(s, o.key)))))));
-	$('compare-foot').replaceChildren(el('tr', {}, el('th', { scope: 'row' }, 'Places in your examples not in the style'), ...st.map(s => el('td', {}, texts().length ? String(cost(s)) : 'no examples'))));
+// ---- the tests ----
+
+const sayLines = k => k ? `${n(k, 'line')} ${k === 1 ? 'differs' : 'differ'}` : 'as written';
+function renderTests() {
+	const now = style(), next = asking() && S.proposal ? nextStyle() : null;
+	const text = (e, i) => i === S.at ? S.text : S.drafts.get(e.name) ?? e.text;
+	const rows = S.examples.map((e, i) => { const t = text(e, i); return { name: e.name, i, draft: t !== e.text, a: changedLines(t, now), b: changedLines(t, next || now) }; });
+	const fresh = S.at === S.examples.length ? S.text : S.drafts.get('') || '';
+	if (fresh.trim()) rows.push({ name: 'The new example', i: S.examples.length, draft: true, a: changedLines(fresh, now), b: changedLines(fresh, next || now) });
+	const good = rows.filter(r => !r.b).length;
+	$('score').textContent = !rows.length ? 'No examples yet' : next && rows.some(r => r.a !== r.b) ? `With the changes ${good} of ${rows.length} come out as written` : `${good} of ${n(rows.length, 'example')} ${good === 1 ? 'comes' : 'come'} out as written`;
+	$('examples').replaceChildren(...rows.map(r => {
+		const b = el('button', { title: r.name, id: `test-${r.i}` }, el('span', { className: `cell ${r.b ? 'no' : ''}` }), el('span', { className: 'name' }, r.name),
+			r.draft ? el('span', { className: 'to' }, 'not saved') : null,
+			r.a !== r.b ? el('span', { className: 'to' }, `${sayLines(r.a)}, then`) : null, el('span', { className: r.b > r.a ? 'worse' : r.b < r.a ? 'better' : 'to' }, sayLines(r.b)));
+		b.setAttribute('aria-current', r.i === S.at);
+		b.onclick = () => { if (r.i !== S.at) choose(r.i); };
+		return el('li', {}, b);
+	}));
+	const v = lastGood();
+	$('last-good').hidden = !v || S.untouched;
+}
+
+// ---- the history: every state of the style and its examples ----
+
+const VERSIONS = 200;
+const version = () => S.versions.find(v => v.id === S.trail[S.pos]);
+const right = v => v.of > 0 && v.right === v.of;
+const same = (a, b) => JSON.stringify([Object.entries(a.style).sort(), a.examples, a.dialect, a.template, a.kept]) === JSON.stringify([Object.entries(b.style).sort(), b.examples, b.dialect, b.template, b.kept]);
+// what the state is now becomes a version; settings typed in a row (3, then 30) are one
+function commit(why, typed = '', learnt = '') {
+	if (S.untouched) return;
+	const now = version(), when = Date.now(), list = texts();
+	const v = { id: S.versions.reduce((m, x) => Math.max(m, x.id), 0) + 1, when, why, typed, learnt, from: now ? now.id : 0, style: { ...S.style }, hand: { ...S.hand }, examples: S.examples.map(e => ({ ...e })),
+		dialect: S.dialect, template: S.template, kept: S.kept, of: list.length, right: list.filter(t => !changedLines(t, S.style)).length, saved: false };
+	if (now && same(now, v)) { now.hand = v.hand; return remember_(); }
+	if (now && typed && now.typed === typed && when - now.when < 2000 && !now.saved && S.versions[S.versions.length - 1] === now) Object.assign(now, v, { id: now.id, from: now.from });
+	else {
+		S.versions.push(v);
+		S.trail = [...S.trail.slice(0, S.pos + 1), v.id], S.pos = S.trail.length - 1;
+		while (S.versions.length > VERSIONS) forgetOne();   // the first ones that were neither good nor saved
+	}
+	remember_();
+}
+// the oldest that was neither saved nor good goes first
+function forgetOne() {
+	const old = S.versions.slice(0, -20), at = [old.find(v => !v.saved && !right(v)), old.find(v => !v.saved), S.versions[0]].find(Boolean);
+	S.versions = S.versions.filter(v => v !== at);
+	S.pos -= S.trail.slice(0, S.pos + 1).filter(id => id === at.id).length;
+	S.trail = S.trail.filter(id => id !== at.id);
+}
+// the state of a version; a text that waits in the box stays there
+function show(v, at = -1) {
+	const waits = pending(), key = saved() ? saved().name : '';
+	S.style = { ...v.style }, S.hand = { ...v.hand }, S.examples = v.examples.map(e => ({ ...e })), S.kept = v.kept, S.dialect = v.dialect, S.template = v.template;
+	$('dialect').value = S.dialect, $('template').checked = S.template;
+	S.pick.cache = null, S.refit = false, S.proposal = null;
+	for (const [name, text] of [...S.drafts]) if (name && !S.examples.some(e => e.name === name) && !S.drafts.has('')) S.drafts.delete(name), S.drafts.set('', text);   // its example is gone: a new one
+	const i = S.examples.findIndex(e => e.name === key);
+	choose(at >= 0 ? at : i >= 0 ? i : waits || !S.examples.length ? S.examples.length : 0);
+	remember_();
+	learn();
+}
+function goBack(v) { S.trail = [...S.trail.slice(0, S.pos + 1), v.id], S.pos = S.trail.length - 1; show(v); }
+function step(by) { const v = S.versions.find(x => x.id === S.trail[S.pos + by]); if (!v) return;
+	const was = by < 0 && version().learnt ? version().examples.find(e => e.name === version().learnt) : null;
+	S.pos += by;
+	let at = -1;
+	if (was) {   // the text that made the version is waiting again
+		const i = v.examples.findIndex(e => e.name === was.name), key = i < 0 ? '' : was.name;
+		if (!S.drafts.has(key) && !(i >= 0 && v.examples[i].text === was.text)) S.drafts.set(key, was.text), at = i < 0 ? v.examples.length : i;
+	} else if (by > 0 && v.learnt) for (const [key, text] of [...S.drafts]) if (v.examples.some(e => e.name === v.learnt && e.text === text)) S.drafts.delete(key);
+	show(v, at);
+}
+function lastGood() { const now = version(); return now && now.of && !right(now) ? [...S.versions].reverse().find(v => v !== now && right(v)) : null; }
+$('undo').onclick = () => step(-1), $('redo').onclick = () => step(1);
+$('last-good').onclick = () => goBack(lastGood());
+const settings = (a, b) => OPTIONS.filter(o => value(a, o.key) !== value(b, o.key)).map(o => `${titleOf(o.key)}: ${say_(o.key, value(a, o.key))} to ${say_(o.key, value(b, o.key))}`);
+const few = list => list.length > 3 ? `${list.slice(0, 3).join('; ')}; and ${list.length - 3} more` : list.join('; ');
+function renderHistory() {
+	const now = version();
+	$('undo').hidden = $('redo').hidden = !S.versions.length || S.untouched;
+	$('undo').disabled = S.pos < 1, $('redo').disabled = S.pos >= S.trail.length - 1;
+	if (S.out !== 'history') return;
+	const today = new Date().toDateString();
+	$('versions').replaceChildren(...[...S.versions].reverse().map(v => {
+		const from = S.versions.find(x => x.id === v.from), d = new Date(v.when);
+		const diff_ = settings(from ? from.style : {}, v.style);
+		const b = el('button', { id: `version-${v.id}` }, 'Go back');
+		b.setAttribute('aria-label', `Go back to: ${v.why}`);
+		b.onclick = () => goBack(v);
+		const e = el('li', {}, el('span', { className: `cell ${right(v) || !v.of ? '' : 'no'}` }), el('span', { className: 'what' }, v.why), v === now ? el('strong', { className: 'small' }, 'Now') : b,
+			el('span', { className: 'more' }, `${d.toDateString() === today ? '' : d.toLocaleDateString() + ' '}${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}. ${v.of ? `${v.right} of ${n(v.of, 'example')} as written` : 'No examples'}${v.saved ? '. Saved to bombus.toml' : ''}`),
+			diff_.length ? el('span', { className: 'more' }, few(diff_)) : null);
+		e.setAttribute('aria-current', v === now);
+		return e;
+	}));
+	if (!S.versions.length) $('versions').append(el('li', {}, el('span'), 'Nothing yet: it starts with your first example.'));
 }
 
 // ---- way 1: examples ----
 
-function renderExamples() {
-	$('examples').replaceChildren(...S.examples.map((e, i) => {
-		const b = el('button', { title: e.name }, e.name);
-		b.setAttribute('aria-pressed', i === S.at);
-		b.onclick = () => { S.at = i; showExample(); render(); $('examples').children[i].focus(); };
-		return b;
-	}));
-	$('examples').hidden = S.examples.length < 2;
-	$('remove').hidden = S.examples.length < 2;
+const draftKey = () => saved() ? saved().name : '';
+function choose(i) {   // example i into the text box, or what was typed over it; past the last: a new one
+	S.at = i, S.text = S.drafts.get(draftKey()) ?? (saved() ? saved().text : ''), S.refit = false;
+	$('example').value = S.text;
+	proposeSoon(0);
+	render();
 }
-function showExample() { $('example').value = S.examples[S.at].text; renderExamples(); }
 
-function renderDerived() {
-	const box = $('derived'), s = S.stats;
-	$('stage').classList.toggle('busy', !s && texts().length > 0);
-	if (!texts().length) { box.replaceChildren('Paste an example to begin.'); return; }
-	if (!s) { box.replaceChildren('Deriving the style...'); return; }
-	if (!s.tokens) { box.replaceChildren('There is no SQL in the examples yet.'); return; }
-	const st = styleOf('examples'), left = cost(st), shown = Object.values(S.shown).filter(e => e.how === 'shown' || e.how === 'mixed').length;
-	const guessed = Object.values(S.shown).filter(e => e.how === 'guessed').length, layout = OPTIONS.filter(o => o.layout).length;
-	const out = [el('span', {}, S.untouched ? 'This is an example of ours; put your own in its place. ' : '', 'The examples show ', el('strong', {}, `${shown} of ${layout}`), ' choices', guessed ? ` (${guessed} more ${guessed === 1 ? 'is a guess' : 'are guesses'})` : '', '. ',
-		s.presetFindings ? el('strong', {}, `${n(Math.max(0, s.presetFindings - left), 'place')} of ${s.presetFindings}`) : 'They are in the Bombus style already.',
-		s.presetFindings ? ' where they differ from the Bombus style are explained.' : '', left ? '' : ' Nothing is left over.',
-		s.skipped ? el('span', { className: 'error' }, ` ${n(s.skipped, 'statement')} ${s.skipped === 1 ? 'does' : 'do'} not parse and ${s.skipped === 1 ? 'shows' : 'show'} nothing. Is the dialect right?`) : null)];
-	if (left) {
-		const found = [];
-		S.examples.forEach((e, i) => { for (const f of mf.check(e.text, { ...mode(), style: st })) if (!f.lint && !PROBLEM.has(f.rule)) found.push({ ...f, i }); });
-		out.push(el('ul', { className: 'places' }, ...found.slice(0, 6).map(f => {
-			const b = el('button', { className: 'link' }, `${S.examples.length > 1 ? S.examples[f.i].name + ', ' : ''}line ${f.line}`);
-			b.onclick = () => { S.at = f.i; showExample(); const t = $('example'), a = t.value.lastIndexOf('\n', f.offset - 1) + 1; let z = t.value.indexOf('\n', f.offset); if (z < 0) z = t.value.length; t.focus(); t.setSelectionRange(a, z); t.scrollTop = Math.max(0, (f.line - 4) * parseFloat(getComputedStyle(t).lineHeight)); render(); };
-			return el('li', {}, b, f.message);
-		})));
-		if (found.length > 6) out.push(el('span', { className: 'small soft' }, `and ${found.length - 6} more`));
+const isLax = v => v === 'keep';   // takes everything, so it checks nothing
+// the settings that a text needs changed, no more than that; the ones that do harm are not ticked:
+// - one that would lay out an earlier example differently
+// - one that is no longer checked after it: any text "agrees" with that
+// - one that was set by hand
+async function propose() {
+	const now = style(), text = S.text, others = S.untouched ? [] : S.examples.filter((e, i) => i !== S.at && e.text.trim()), rest = others.map(e => e.text);
+	const both = await infer('propose', [...rest, text], mode());
+	const alone = both && (rest.length ? await infer('propose', [text], mode()) : both);
+	if (!alone || S.text !== text || !asking()) return;
+	const first = !rest.length && !saved() && !Object.keys(now).length && !S.kept.lines.length;
+	const left = st => costOf([text], st) * 1e6 + costOf(rest, st);
+	let st = now;
+	if (first) st = trim(alone.style);
+	else if (costOf([text], now)) {
+		// from what agrees with every example to what only this one shows, and what checks nothing last
+		for (const [r, lax] of [[both, false], [alone, false], [both, true], [alone, true]]) {
+			const want = Object.entries(r.shown).filter(([k, e]) => byKey.has(k) && (e.how === 'shown' || e.how === 'mixed') && isLax(value(r.style, k)) === lax && value(st, k) !== value(r.style, k)).map(([k]) => k);
+			let to = { ...st };
+			for (const k of want) to[k] = value(r.style, k);
+			let best = left(to);
+			if (best >= left(st)) {   // together they do not help: one of them may
+				to = st, best = left(st);
+				for (const k of want) { const one = { ...to, [k]: value(r.style, k) }, c = left(one); if (c < best) to = one, best = c; }
+			}
+			for (const k of Object.keys(to)) {
+				if (value(to, k) === value(st, k)) continue;
+				const back = { ...to, [k]: value(st, k) }, c = left(back);
+				if (c <= best) to = back, best = c;
+			}
+			st = to;
+			if (!costOf([text], st)) break;
+		}
 	}
+	const want = OPTIONS.filter(o => value(now, o.key) !== value(st, o.key)).map(o => ({ key: o.key, value: value(st, o.key), on: true, lax: isLax(value(st, o.key)) && !isLax(value(now, o.key)), hand: !first && o.key in S.hand, harm: [] }));
+	const make = list => trim({ ...now, ...Object.fromEntries(list.map(w => [w.key, w.value])) });
+	const harmed = list => { const to = make(list); return others.filter(e => changedLines(e.text, to) > changedLines(e.text, now)); };
+	for (const w of want) if ((w.lax && !first) || w.hand) w.on = false;
+	for (let bad; (bad = harmed(want.filter(w => w.on))).length;) {   // the one whose absence leaves the least harm
+		const on = want.filter(w => w.on);
+		const by = on.map(w => { const l = on.filter(x => x !== w); return { w, harm: harmed(l).length, more: costOf(rest, make(l)) }; }).sort((a, b) => a.harm - b.harm || a.more - b.more)[0].w;
+		by.on = false, by.harm = bad.map(e => e.name);
+	}
+	// what is left has to help this text by itself
+	if (want.some(w => w.on) && !first && changedLines(text, make(want.filter(w => w.on))) >= changedLines(text, now) && costOf([text], make(want.filter(w => w.on))) >= costOf([text], now)) for (const w of want) if (w.on) w.on = false, w.part = true;
+	// a text that contradicts the earlier ones in several settings is likely in another style altogether: nothing of it goes in unasked
+	const against = want.filter(w => w.harm.length).length, foreign = against > 1 && against >= want.filter(w => w.on).length;
+	if (foreign) for (const w of want) if (w.on) w.on = false, w.foreign = true;
+	const all = format(text, make(want)).text;
+	for (const w of want) {   // a line of the text that shows it
+		const d = first ? [] : diff(format(text, make(want.filter(x => x !== w))).text, all), i = d.findIndex(l => l.kind === 'new'), was = d.find(l => l.kind === 'old');
+		if (i >= 0 && was) w.eg = [was.text, d[i].text];
+	}
+	S.proposal = { want, first, foreign, tokens: alone.tokens };
+	render();
+}
+let proposing;
+function proposeSoon(wait = 250) {
+	clearTimeout(proposing);
+	S.proposal = null;
+	if (asking()) proposing = setTimeout(() => propose().catch(e => { $('derived').replaceChildren(el('span', { className: 'error' }, `No style derived: ${e.message}`)); }), wait);
+}
+// what the saved examples show, for the evidence beside each option
+async function learn() {
+	const list = texts();
+	if (!list.length) { S.shown = null, S.derived = {}; render(); return; }
+	const r = await infer('learn', list, mode()).catch(() => null);
+	if (r) S.shown = r.shown, S.derived = r.style;
+	render();
+}
+// the text of the box becomes a test, and the style takes what was ticked
+function keep(st) {
+	const key = draftKey(), text = S.text.endsWith('\n') ? S.text : S.text + '\n';
+	if (S.untouched) S.examples = [], S.at = 0, S.untouched = false;   // ours goes
+	if (!S.versions.length) commit('The start');
+	const old = saved(), name = old ? old.name : newName();
+	S.drafts.delete(key);
+	S.examples = old ? S.examples.map(e => e === old ? { name, text } : e) : [...S.examples, { name, text }];
+	S.at = S.examples.findIndex(e => e.name === name);
+	if (st) { for (const o of OPTIONS) if (value(st, o.key) !== value(S.style, o.key)) delete S.hand[o.key]; S.style = st; }
+	S.text = text, S.proposal = null, S.refit = false;
+	$('example').value = text;
+	commit(st ? `Learnt from ${name}` : `${old ? 'Changed' : 'Added'} ${name}`, '', name);
+	learn();
+}
+function newName() {
+	const have = new Set(S.examples.map(e => e.name));
+	for (let k = S.examples.length + 1; ; k++) if (!have.has(`example-${k}.sql`)) return `example-${k}.sql`;
+}
+
+function placesLeft(text, st) {
+	const found = mf.check(text, { ...mode(), style: st }).filter(f => !f.lint && !PROBLEM.has(f.rule));
+	return found.length ? [el('ul', { className: 'places' }, ...found.slice(0, 5).map(f => {
+		const b = el('button', { className: 'link' }, `line ${f.line}`);
+		b.onclick = () => { const t = $('example'), a = t.value.lastIndexOf('\n', f.offset - 1) + 1; let z = t.value.indexOf('\n', f.offset); if (z < 0) z = t.value.length; t.focus(); t.setSelectionRange(a, z); t.scrollTop = Math.max(0, (f.line - 4) * parseFloat(getComputedStyle(t).lineHeight)); };
+		return el('li', {}, b, f.message);
+	})), found.length > 5 ? el('span', { className: 'soft' }, `and ${found.length - 5} more`) : ''] : [];
+}
+const say_ = (k, v) => { const w = QUESTIONS.some(q => q.key === k) ? wordOf(k, v) : undefined; return w || String(v); };
+const button = (text, main, f, id) => { const b = el('button', { className: main ? 'main' : '', id: id || '' }, text); b.onclick = f; return b; };
+function renderDerived() {
+	const box = $('derived'), waiting = asking() && !S.proposal, now = style();
+	$('stage').classList.toggle('busy', waiting);
+	$('demo-row').hidden = !S.untouched, $('remove').hidden = !saved() || S.untouched;
+	if (waiting) { box.replaceChildren('Working out what this example asks for...'); return; }
+	if (!asking()) {
+		const k = S.text.trim() ? changedLines(S.text, now) : 0, out = [];
+		if (!S.text.trim()) out.push(el('p', { className: 'lead' }, 'Found SQL that comes out wrong?'), 'Paste it the way it should look. You see what it would change before anything does.');
+		else if (S.untouched) out.push(el('p', { className: 'lead' }, 'This is one of our examples'), 'Paste your own over it.');
+		else if (!k) out.push(el('p', { className: 'lead' }, 'This example comes out exactly as written'), 'Add another when you find SQL that comes out wrong.');
+		else out.push(el('p', { className: 'lead' }, `The style changes ${n(k, 'line')} of this example`), ...placesLeft(S.text, now), el('div', { className: 'row', style: 'margin-top:8px' },
+			button('Change the style to fit it', true, () => { S.refit = true; proposeSoon(0); render(); }, 'refit'), button('Accept the new layout', false, () => { S.text = format(S.text, now).text; keep(null); }, 'accept')));
+		// a setting that checks nothing while the examples agree
+		if (!S.untouched && S.shown) for (const [key, e] of Object.entries(S.shown)) {
+			if (!byKey.has(key)) continue;
+			const to = value(S.derived, key);
+			if (!isLax(value(now, key)) || isLax(byKey.get(key).default) || isLax(to) || e.how !== 'shown' || e.against) continue;
+			const b = button('Check it', false, () => tweak(key, to), `enforce-${key}`);
+			b.className = 'link small';
+			out.push(el('p', {}, `${titleOf(key)}: not checked, while your examples all show ${say_(key, to)}. `, b));
+		}
+		box.replaceChildren(...out);
+		return;
+	}
+	const p = S.proposal, st = nextStyle(), on = p.want.filter(w => w.on), before = changedLines(S.text, now), left = changedLines(S.text, st);
+	const others = S.untouched ? [] : S.examples.filter((e, i) => i !== S.at), worse = others.filter(e => changedLines(e.text, st) > changedLines(e.text, now));
+	const bad = mf.check(S.text, { ...mode(), style: now }).filter(f => PROBLEM.has(f.rule)), out = [], one = p.want.length === 1;
+	out.push(el('p', { className: 'lead' }, !p.tokens ? 'There is no SQL in this example yet' : !before ? 'Your style writes this already' : !p.want.length ? `No setting explains the ${n(before, 'line')} that ${before === 1 ? 'differs' : 'differ'}` :
+		p.first ? `Your style, from this example: ${n(p.want.length, 'setting')}` : `This example asks for ${n(p.want.length, 'change')} in your style`));
+	if (bad.length) out.push(el('p', { className: 'error' }, `Line ${bad[0].line} does not parse: ${bad[0].message}. Is the dialect right?`));
+	if (p.foreign) out.push(el('p', {}, 'It contradicts your earlier examples in several places. Is it in the style you want?'));
+	if (p.want.length) out.push(el('ul', { className: 'changes' }, ...p.want.map(w => {
+		const c = el('input', { type: 'checkbox', id: `want-${w.key}`, checked: w.on });
+		c.onchange = () => { w.on = c.checked; render(); };
+		const but = w.lax ? 'Any way of writing it would pass: this is no longer checked.' : w.harm.length ? `Your other examples say otherwise: ${w.harm.join(', ')}.` : w.hand ? 'You set this by hand.' : w.part ? 'It only helps together with the others.' : w.foreign && !w.on ? 'Breaks nothing, but the rest of this example is in another style.' : '';
+		return el('li', { className: w.on ? 'on' : '' }, c, el('label', { htmlFor: c.id }, el('b', {}, titleOf(w.key)), p.first ? null : el('s', {}, say_(w.key, value(now, w.key))), el('span', { className: 'to' }, say_(w.key, w.value))),
+			but ? el('div', { className: 'but' }, but) : null,
+			w.eg ? el('div', { className: 'eg' }, el('pre', {}, el('s', {}, w.eg[0]), '\n', w.eg[1])) : null);
+	})));
+	if (worse.length) out.push(el('p', { className: 'error' }, `This breaks ${n(worse.length, 'earlier example')}: ${worse.map(e => e.name).join(', ')}.`));
+	else if (on.length && others.length) out.push(el('p', {}, 'Your earlier examples are not affected.'));
+	// with every change taken: what no setting explains; the rest is up to the ticks
+	const all = trim({ ...now, ...Object.fromEntries(p.want.map(w => [w.key, w.value])) }), never = changedLines(S.text, all);
+	if (left > never && on.length) out.push(el('p', {}, `${n(left, 'line')} of this example would still come out differently.`));
+	if (never && p.want.length) out.push(el('p', {}, `No setting explains ${n(never, 'line')}:`));
+	if (never) out.push(...placesLeft(S.text, all));
+	const row = [];
+	if (!on.length && p.want.length) row.push(button('Follow this example', false, () => { for (const w of p.want) w.on = true; render(); }, 'tick-all'));
+	if (p.tokens) {
+		if (on.length) row.push(button(worse.length ? 'Update the style anyway' : p.first ? 'Use this style' : on.length === p.want.length ? 'Update the style' : `Take ${n(on.length, 'change')}`, !worse.length, () => keep(st), 'update'));
+		if (pending()) row.push(!on.length ? button(before ? 'Save as failing' : 'Add it to the examples', !before, () => keep(null), 'add-test') : null);
+		if (pending() && left) row.push(button('Accept the new layout', false, () => { S.text = format(S.text, st).text; keep(on.length ? st : null); }, 'accept'));
+	}
+	if (!S.untouched) row.push(button(pending() ? 'Discard' : 'Leave it', false, () => { S.drafts.delete(draftKey()); remember_(); if (!S.versions.length && !host) loadDemo(); else choose(saved() ? S.at : Math.max(0, S.examples.length - 1)); }, 'discard'));
+	out.push(el('div', { className: 'row stay' }, ...row));
 	box.replaceChildren(...out);
 }
 
-let deriving;
-function deriveSoon(wait = 250) {
-	clearTimeout(deriving);
-	S.stats = null;
-	deriving = setTimeout(derive, wait);
-}
-async function derive() {
-	if (!texts().length) { S.shown = null, S.derived = {}, S.stats = null, S.ways.examples.base = {}; afterDerive(); return; }
-	const slow = setTimeout(renderDerived, 150);
-	let r;
-	try { r = await infer(texts(), mode()); }
-	catch (e) { clearTimeout(slow); $('derived').replaceChildren(el('span', { className: 'error' }, `No style derived: ${e.message}`)); return; }
-	clearTimeout(slow);
-	if (!r) return;
-	S.shown = r.shown, S.derived = r.style, S.stats = r, S.ways.examples.base = r.style;
-	afterDerive();
-}
-function afterDerive() { if (S.pick.fromExamples) replay(); render(); }
-
-function setExample(text) { S.examples[S.at].text = text; }
 function loadDemo() {
-	const d = STARTS.find(s => s.id === S.demo);
-	S.untouched = true;
-	S.examples = [{ name: 'Example 1', text: mf.format(SAMPLES[S.dialect], { dialect: S.dialect, style: d.style }).text }], S.at = 0;
-	showExample();
+	const d = STARTS.find(x => x.id === S.demo);
+	S.untouched = true, S.style = trim(d.style), S.hand = {}, S.versions = [], S.trail = [], S.pos = -1;
+	S.drafts.clear();
+	S.examples = [{ name: 'Our example', text: mf.format(SAMPLES[S.dialect], { dialect: S.dialect, style: d.style }).text }];
+	choose(0);
+	learn();
 }
-$('demo').append(...STARTS.map(s => el('option', { value: s.id }, s.name)));
-$('demo').onchange = () => { S.demo = $('demo').value; loadDemo(); deriveSoon(0); };
-$('example').oninput = () => { setExample($('example').value); S.untouched = false; deriveSoon(); render(); };
-$('add').onclick = () => { S.examples.push({ name: `Example ${S.examples.length + 1}`, text: '' }); S.at = S.examples.length - 1; S.untouched = false; showExample(); render(); $('example').focus(); };
-$('remove').onclick = () => { S.examples.splice(S.at, 1); S.at = Math.max(0, S.at - 1); showExample(); deriveSoon(0); render(); $('example').focus(); };
+$('demo').append(...STARTS.map(x => el('option', { value: x.id }, x.name)));
+$('demo').onchange = () => { S.demo = $('demo').value; loadDemo(); };
+$('example').oninput = () => {
+	S.text = $('example').value;
+	if (S.untouched) own(), S.at = 0;   // it is no longer our example, and nothing of our style goes into it
+	if (pending()) S.drafts.set(draftKey(), S.text); else S.drafts.delete(draftKey());
+	proposeSoon();
+	clearTimeout(noting), noting = setTimeout(remember_, 400);
+	render();
+};
+let noting;
+function own() { if (S.untouched) S.examples = [], S.style = {}, S.hand = {}, S.untouched = false; }
+$('add').onclick = () => { own(); choose(S.examples.length); showTests(); $('example').focus(); };
+$('remove').onclick = () => { const gone = saved(); S.drafts.delete(gone.name); S.examples = S.examples.filter(e => e !== gone); commit(`Removed ${gone.name}`); choose(Math.max(0, S.at - 1)); learn(); $('example').focus(); };
 $('open').onclick = () => $('files').click();
+// one file goes into the text box, to look at first; more are derived from together
 async function addFiles(files) {
 	const read = [];
-	for (const f of files) if (f.size <= 5e6) read.push({ name: f.name, text: await f.text() });
+	for (const f of files) if (f.size <= 5e6) read.push({ name: f.name.replace(/[^\w .-]+/g, '-').replace(/^[ .]+|\.\w+$/g, '') + '.sql', text: (await f.text()).replace(/\r\n/g, '\n') });
 	if (!read.length) return;
-	S.examples = S.untouched ? read : [...S.examples.filter(e => e.text.trim()), ...read];
-	S.at = S.examples.length - read.length, S.untouched = false;
-	showExample();
-	deriveSoon(0);
-	render();
+	own();
+	if (read.length === 1 && !S.drafts.has('')) { S.drafts.set('', read[0].text); choose(S.examples.length); return; }
+	const have = new Set(S.examples.map(e => e.name)), fresh = !have.size && !Object.keys(S.style).length;
+	for (const r of read) { while (have.has(r.name)) r.name = r.name.replace(/\.sql$/, '-2.sql'); have.add(r.name); }
+	S.examples = [...S.examples, ...read];
+	if (fresh) { const r = await infer('propose', read.map(x => x.text), mode()); if (r) S.style = trim(r.style); }
+	commit(`${fresh ? 'Learnt from' : 'Added'} ${n(read.length, 'file')}`);
+	const fails = S.examples.findIndex(e => changedLines(e.text, S.style));
+	choose(fails >= 0 ? fails : S.examples.length - 1);
+	learn();
 }
 $('files').onchange = async () => { await addFiles($('files').files); $('files').value = ''; };
 const drop = $('way-examples');
@@ -984,29 +1267,31 @@ function setMode(dialect, template) {
 	if (dialect !== undefined) S.dialect = dialect;
 	if (template !== undefined) S.template = template;
 	$('dialect').value = S.dialect, $('template').checked = S.template;
-	if (S.untouched) loadDemo();
 	S.pick.cache = null;
-	deriveSoon(0);
+	if (S.untouched) loadDemo(); else { commit(`Dialect: ${$('dialect').selectedOptions[0].textContent}${S.template ? ', template' : ''}`); proposeSoon(0); learn(); }
 }
-function readToml() {
+function readToml(why = 'Read a bombus.toml', typed = '') {
 	const box = $('read');
 	let r;
 	try { r = parseToml($('toml').value); }
-	catch (e) { box.replaceChildren(el('span', { className: 'error' }, e.line ? `Line ${e.line}, column ${e.column}: ${e.message}.` : e.message), ' The style below is the last one that was read.'); return; }
-	S.ways.file = { base: trim(r.style), tweaks: {} };
+	catch (e) { box.replaceChildren(el('span', { className: 'error' }, e.line ? `Line ${e.line}, column ${e.column}: ${e.message}.` : e.message), ' The style is still the last one that was read.'); return; }
+	if (S.untouched) S.examples = [], S.untouched = false, S.at = 0, S.text = $('example').value = '';   // a style of one's own: our example is no test of it
+	S.style = trim(r.style), S.hand = {};
 	S.kept = { lines: r.lines, tables: r.tables };
 	const set = Object.keys(r.style).length, over = (r.tables.match(/^\s*\[\[/gm) || []).length;
 	const kept = [...r.lines.map(l => l.split(' ')[0]), ...(over ? [n(over, 'override')] : [])];
 	box.replaceChildren(set ? `${n(set, 'option')} read.` : 'No options yet: this is the Bombus style.', kept.length ? ` Kept in the file, but not used by this page: ${kept.join(', ')}.` : '', over ? ' The overrides are copied as they are: bombus --config-check checks them.' : '');
-	if ((r.dialect || S.dialect) !== S.dialect || (r.template ?? S.template) !== S.template) setMode(r.dialect, r.template);
-	render();
+	if ((r.dialect || S.dialect) !== S.dialect || (r.template ?? S.template) !== S.template) { S.dialect = r.dialect || S.dialect, S.template = r.template ?? S.template; $('dialect').value = S.dialect, $('template').checked = S.template; }
+	commit(why, typed);
+	proposeSoon(0);
+	learn();
 }
 $('presets').append(...[...STARTS].reverse().map(s => {
 	const b = el('button', {}, s.name);
-	b.onclick = () => { $('toml').value = Object.entries(s.style).map(([k, v]) => `${k} = ${literal(v)}`).join('\n') + (Object.keys(s.style).length ? '\n' : '# the Bombus style: nothing to set\n'); readToml(); };
+	b.onclick = () => { $('toml').value = Object.entries(s.style).map(([k, v]) => `${k} = ${literal(v)}`).join('\n') + (Object.keys(s.style).length ? '\n' : '# the Bombus style: nothing to set\n'); readToml(`Took ${s.name}`); };
 	return b;
 }));
-$('toml').oninput = readToml;
+$('toml').oninput = () => readToml(undefined, 'toml');
 
 // ---- way 3: picking ----
 
@@ -1021,8 +1306,15 @@ const QUESTIONS = [
 	{ key: 'indent.style', title: 'Indent with', values: ['space', 'tab'], sql: V },
 	{ key: 'lists.select', title: 'A short select list', values: ['keep', 'vertical'], sql: 'select o.id, o.total, o.status\nfrom orders o\n' },
 	{ key: 'joins.on', title: 'The on of a join', values: ['own-line', 'join-line'], sql: J },
-	{ key: 'align.conditions', title: 'Conditions of a where', values: ['right', 'indent', 'under'], sql: 'select o.id\nfrom orders o\nwhere o.status = \'open\'\n  and o.total > 100\n  and o.created < o.closed\n' },
-	{ key: 'align.join-conditions', title: 'More conditions of a join', values: ['right', 'indent', 'under'], sql: J },
+	{ key: 'align.conditions', title: 'Conditions of a where', values: ['right', 'indent', 'under', 'operand'], sql: 'select o.id\nfrom orders o\nwhere o.status = \'open\'\n  and o.total > 100\n  and o.created < o.closed\n' },
+	{ key: 'align.join-conditions', title: 'More conditions of a join', values: ['right', 'indent', 'under', 'operand'], sql: J },
+	{ key: 'clauses.where', title: 'The first condition', values: ['same-line', 'own-line'], sql: 'select o.id\nfrom orders o\nwhere o.status = \'open\'\n  and o.total > 100\n' },
+	{ key: 'clauses.set', title: 'The first assignment', values: ['same-line', 'own-line'], sql: 'update orders\nset status = \'closed\',\n    total = 0\nwhere id = 1\n' },
+	{ key: 'align.join', title: 'A join under its from', values: [0, 4], sql: J },
+	{ key: 'align.comma-space', title: 'After a leading comma', values: ['space', 'none'], sql: V },
+	{ key: 'align.ctes', title: 'Later ctes', values: ['first', 'with'], sql: 'with a as (\n    select 1 as x\n),\nb as (\n    select 2 as x\n)\nselect a.x\nfrom a, b\n' },
+	{ key: 'align.values', title: 'Later rows of values', values: ['insert', 'first'], sql: 'insert into orders (id, total)\nvalues (1, 10),\n(2, 20),\n(3, 30);\n' },
+	{ key: 'blank-lines.in-queries', title: 'Blank lines in a query', values: ['remove', 'keep'], sql: 'with a as (\n\n    select 1 as x\n\n)\n\nselect a.x\nfrom a\n' },
 	{ key: 'align.join-on', title: 'An on under its join', values: [2, 4, 0], sql: J },
 	{ key: 'function-case', title: 'Built-in functions', values: ['lower', 'upper'], sql: 'select count(o.id), max(o.total), coalesce(o.status, \'new\')\nfrom orders o\n' },
 	{ key: 'type-case', title: 'Types', values: ['lower', 'upper'], sql: 'select cast(o.total as decimal(12, 2)), cast(o.id as varchar(10))\nfrom orders o\n' },
@@ -1041,19 +1333,14 @@ const QUESTIONS = [
 	{ key: 'blank-lines.in-blocks', title: 'Blank lines inside a block', values: ['remove', 'keep'], sql: 'if @id = 1\nbegin\n\n    set @total = 0;\n\nend\n', only: 'tsql' },
 ];
 
-function replay() {
-	const base = S.pick.fromExamples ? { ...S.derived } : {};
-	for (const a of S.pick.answers) base[a.key] = a.value;
-	S.ways.pick.base = trim(base);
-}
 // the next pair: of the undecided options, the one that changes most lines of the text in the preview
 function nextQuestion() {
-	const st = styleOf('pick'), decided = new Set(Object.keys(S.ways.pick.tweaks));
+	const st = style(), decided = new Set();
 	const lost = new Map();
 	for (const a of S.pick.answers) lost.set(a.key, a);
 	for (const k of S.pick.skipped) decided.add(k);
-	if (S.pick.fromExamples && S.shown) for (const [k, e] of Object.entries(S.shown)) if (e.how === 'shown' || e.how === 'mixed') decided.add(k);
-	let text = S.source === 'example' ? S.examples[S.at].text : S.source === 'other' ? S.other : MESSY[S.dialect];
+	if (S.pick.onlyOpen && !S.untouched && S.shown) for (const [k, e] of Object.entries(S.shown)) if (e.how === 'shown' || e.how === 'mixed') decided.add(k);
+	let text = S.out === 'tests' && S.text.trim() ? S.text : S.source === 'other' ? S.other : MESSY[S.dialect];
 	if (!text.trim() || text.length > 20000) text = SAMPLES[S.dialect];
 	const key = JSON.stringify([st, [...decided], S.pick.answers, text, mode()]);
 	if (S.pick.cache && S.pick.cache.key === key) return S.pick.cache.q;
@@ -1075,19 +1362,20 @@ function nextQuestion() {
 	S.pick.cache = { key, q };
 	return q;
 }
-function renderPick(focus) {
+const back_ = was => { const v = S.versions.find(x => x.id === was.version); if (v && v !== version()) goBack(v); };
+function renderPick() {
 	const q = nextQuestion(), box = $('question'), done = S.pick.answers.length + S.pick.skipped.length;
-	const from = el('input', { type: 'checkbox', id: 'from-examples', checked: S.pick.fromExamples });
-	from.onchange = () => { S.pick.fromExamples = from.checked; replay(); render(); $('from-examples').focus(); };
+	const from = el('input', { type: 'checkbox', id: 'from-examples', checked: S.pick.onlyOpen });
+	from.onchange = () => { S.pick.onlyOpen = from.checked; render(); $('from-examples').focus(); };
 	const back = el('button', { className: 'link', hidden: !done }, 'Back'), over = el('button', { className: 'link', hidden: !done }, 'Start over');
-	back.onclick = () => { S.pick = S.pick.undo.pop() || S.pick; replay(); render(); focusPick(); };
-	over.onclick = () => { S.pick = { answers: [], skipped: [], fromExamples: S.pick.fromExamples, undo: [] }; S.ways.pick.tweaks = {}; replay(); render(); focusPick(); };
+	back.onclick = () => { const was = S.pick.undo.pop(); if (was) { back_(was); S.pick = { ...was.pick, undo: S.pick.undo }; } render(); focusPick(); };
+	over.onclick = () => { const was = S.pick.undo[0]; if (was) back_(was); S.pick = { answers: [], skipped: [], onlyOpen: S.pick.onlyOpen, undo: [] }; render(); focusPick(); };
 	const out = [el('label', { className: 'check small' }, from, 'Ask only what my examples do not show')];
 	if (q) {
 		const [l, r] = [diff(q.y, q.x), diff(q.x, q.y)].map(d => noLast(d.filter(k => k.kind !== 'old')));
 		if (![...l, ...r].some(k => k.kind === '')) for (const k of [...l, ...r]) k.kind = '';   // everything differs: nothing to point at
 		const card = (v, list, i) => {
-			const width = q.key === 'indent.width' ? v : value(styleOf('pick'), 'indent.width');
+			const width = q.key === 'indent.width' ? v : value(style(), 'indent.width');
 			const b = el('button', { id: `card-${i}` }, el('span', { className: 'name' }, wordOf(q.key, v)), el('pre', { style: `--tab:${width}` }, el('code', {}, ...lines(list))));
 			b.onclick = () => answer(q, v);
 			return b;
@@ -1103,24 +1391,26 @@ function renderPick(focus) {
 	box.replaceChildren(...out);
 }
 const focusPick = () => $('question-title') && $('question-title').focus({ preventScroll: true });
-function remember() { const { undo = [], ...now } = S.pick; S.pick = { ...now, cache: null, undo: [...undo, now] }; }
+function remember() { const { undo = [], ...now } = S.pick; S.pick = { ...now, cache: null, undo: [...undo, { pick: now, version: S.trail[S.pos] }] }; }
 function answer(q, v) {
+	if (S.untouched) { S.examples = [], S.style = {}, S.hand = {}, S.untouched = false; choose(0); commit('The Bombus style'); }
 	remember();
 	S.pick.answers = [...S.pick.answers.filter(a => a.key !== q.key), { key: q.key, value: v, met: [...new Set([...q.met, ...q.pair])] }];
-	replay();
-	render();
+	tweak(q.key, v);
 	focusPick();
 }
 const WORDS = {
 	'keyword-case': { lower: 'Lowercase', upper: 'Capitals' }, comma: { trailing: 'At the end of the line', leading: 'At the start of the next' },
 	'indent.style': { space: 'Spaces', tab: 'Tabs' }, 'joins.on': { 'own-line': 'On its own line', 'join-line': 'On the line of its join' },
 	'case.then': { 'own-line': 'On its own line', 'when-line': 'On the line of its when' }, 'align.leading-comma': { hang: 'Left of the items', item: 'Where the items start' },
-	'blank-lines.in-blocks': { remove: 'Removed', keep: 'Kept' },
+	'blank-lines.in-blocks': { remove: 'Removed', keep: 'Kept' }, 'blank-lines.in-queries': { remove: 'Removed', keep: 'Kept' },
+	'clauses.where': { 'same-line': 'Beside where', 'own-line': 'Under where' }, 'clauses.set': { 'same-line': 'Beside set', 'own-line': 'Under set' },
+	'align.comma-space': { space: 'A space', none: 'No space' }, 'align.ctes': { first: 'Under the first one', with: 'Under with' }, 'align.values': { insert: 'Under the insert', first: 'Under the first row' },
 };
 function wordOf(k, v) {
 	if (k === 'lists.first-item') return v === 'own-line' ? 'On a line of its own' : 'On the line of the keyword';
 	if (k.startsWith('lists.')) return v === 'keep' ? 'As I wrote it' : 'Always one per line';
-	if (k.endsWith('conditions')) return { right: 'Right-aligned', indent: 'One indent in', under: 'Under the first word' }[v];
+	if (k.endsWith('conditions')) return { right: 'Right-aligned', indent: 'One indent in', under: 'Under the first word', operand: 'Under the first condition' }[v];
 	if (k.endsWith('-case')) return WORDS['keyword-case'][v];
 	return typeof v === 'number' ? n(v, 'column') : WORDS[k][v];
 }
@@ -1131,12 +1421,23 @@ let queued = false;
 function render() { if (queued) return; queued = true; Promise.resolve().then(() => { queued = false; draw(); }); }
 function draw() {
 	for (const w of ['examples', 'file', 'pick']) $(`way-${w}`).hidden = w !== S.way;
+	const had = document.activeElement && document.activeElement.id, top = $('derived').scrollTop;
 	renderDerived();
+	$('derived').scrollTop = top;
+	renderTests();
+	renderHistory();
 	renderWords();
 	renderOptions();
 	renderPreview();
-	if (S.way === 'pick') { const had = document.activeElement && document.activeElement.id; renderPick(); if (had && $(had) && document.activeElement !== $(had)) $(had).focus({ preventScroll: true }); }
-	renderCompare();
+	renderUnsaved();
+	if (S.way === 'pick') renderPick();
+	if (had && $(had) && document.activeElement !== $(had)) $(had).focus({ preventScroll: true });
+}
+function renderUnsaved() {
+	if (!host || !S.lastSaved) return;
+	const list = settings(S.lastSaved.style, style()), names = S.examples.length !== S.lastSaved.examples.length || S.examples.some((e, i) => e.name !== S.lastSaved.examples[i].name || e.text !== S.lastSaved.examples[i].text);
+	$('unsaved').hidden = S.untouched || (!list.length && !names);
+	$('unsaved').textContent = list.length ? `Not in bombus.toml yet: ${few(list)}` : 'The examples are not saved yet';
 }
 // tabs: arrow keys move, as a tab list does
 function tabs(list, pick) {
@@ -1149,15 +1450,67 @@ function tabs(list, pick) {
 	select(all[0]);
 }
 const lists = document.querySelectorAll('[role=tablist]');
-loadDemo();
+
+// the style and its tests stay in this browser; in VS Code they are files
+const STORE = 'bombus-style';
+// a version's texts are kept once
+function pack() {
+	const texts = [], at = new Map(), ref = t => { if (!at.has(t)) at.set(t, texts.push(t) - 1); return at.get(t); };
+	const versions = S.versions.map(v => ({ ...v, examples: v.examples.map(e => [e.name, ref(e.text)]) }));
+	return JSON.stringify({ v: 2, texts, versions, trail: S.trail, pos: S.pos, drafts: [...S.drafts] });
+}
+function unpack(json) {
+	const m = JSON.parse(json);
+	if (!m || m.v !== 2 || !(m.versions.length || m.drafts.length)) return false;
+	const versions = m.versions.map(v => ({ ...v, examples: v.examples.map(([name, t]) => ({ name: String(name), text: String(m.texts[t]) })) })).filter(v => {
+		try { mf.format('', { style: v.style }); return Object.hasOwn(SAMPLES, v.dialect) && Array.isArray(v.kept.lines) && typeof v.kept.tables === 'string'; } catch { return false; }   // an option this page does not know
+	});
+	const trail = m.trail.filter(id => versions.some(v => v.id === id));
+	if (!trail.length && m.versions.length) return false;
+	S.versions = versions, S.trail = trail, S.pos = Math.min(Math.max(0, m.pos), trail.length - 1), S.drafts = new Map(m.drafts), S.untouched = false;
+	return true;
+}
+function remember_() {
+	if (S.untouched) return;
+	for (;;) {
+		const json = pack();
+		if (json.length <= (host ? 1e6 : 4e6)) {
+			if (host) { host.postMessage({ type: 'history', json }); return; }
+			try { localStorage.setItem(STORE, json); return; } catch { /* full, or not allowed */ }
+		}
+		if (S.versions.length < 2) return;
+		for (let k = Math.ceil(S.versions.length / 4); k && S.versions.length > 1; k--) forgetOne();
+	}
+}
+function recall() {
+	try {
+		if (host || !unpack(localStorage.getItem(STORE))) return false;
+		S.at = 0, S.examples = [], S.style = {};
+		if (version()) show(version());
+		if (S.drafts.has('')) choose(S.examples.length);
+		return true;
+	} catch { return false; }
+}
+let sure = 0;
+$('forget').onclick = () => {
+	if (Date.now() - sure > 6000) { sure = Date.now(); $('forget').textContent = 'Click again to forget the style, the examples and the history'; setTimeout(() => { $('forget').textContent = 'Forget them and start over'; }, 6000); return; }
+	sure = 0;
+	try { localStorage.removeItem(STORE); } catch { /* nothing kept */ }
+	S.kept = { lines: [], tables: '' };
+	loadDemo();
+	scrollTo(0, 0);
+};
+$('forget').hidden = !!host;
+if (!recall()) loadDemo();
 tabs(lists[0], t => { S.way = t.id.slice(4); render(); });
-tabs(lists[1], t => { $('out-preview').hidden = t.id !== 'tab-preview'; $('out-config').hidden = t.id !== 'tab-config'; });
+const showTests = () => $('tab-tests').click();
+tabs(lists[1], t => { S.out = t.id.slice(4); $('out-preview').hidden = S.out === 'config' || S.out === 'history'; $('out-config').hidden = S.out !== 'config', $('out-history').hidden = S.out !== 'history'; if (!$('out-preview').hidden) $('out-preview').setAttribute('aria-labelledby', t.id); render(); });
 $('dialect').onchange = () => { setMode($('dialect').value); render(); };
 $('template').onchange = () => { setMode(undefined, $('template').checked); render(); };
 $('source').onchange = () => { S.source = $('source').value; render(); };
 $('originals').onchange = () => { S.originals = $('originals').checked; render(); };
 $('other').oninput = () => { S.other = $('other').value; render(); };
-$('reset').onclick = () => { S.ways[S.way].tweaks = {}; render(); $('options-title').tabIndex = -1; $('options-title').focus({ preventScroll: true }); };
+$('reset').onclick = () => { S.style = trim({ ...S.style, ...S.hand }); S.hand = {}; commit('Undid the settings by hand'); if (asking()) proposeSoon(); render(); $('options-title').tabIndex = -1; $('options-title').focus({ preventScroll: true }); };
 async function copy(text, say) {
 	let ok = true;
 	try { await navigator.clipboard.writeText(text); }
@@ -1181,19 +1534,44 @@ $('download').onclick = () => {
 	setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 };
 if (host) {
-	$('host-save').onclick = () => host.postMessage({ type: 'save', toml: toml() });
+	let without = false;
+	$('host-save').onclick = () => {
+		if ((pending() || S.drafts.size) && !S.untouched && !without) {   // what is on the screen but not in the style is not left out unseen
+			without = true, $('host-save').textContent = 'Save without the new text';
+			$('unsaved').hidden = false, $('unsaved').textContent = 'The text on the left is not in the style or the examples yet.';
+			setTimeout(() => { without = false; $('host-save').textContent = 'Save the style'; render(); }, 6000);
+			return;
+		}
+		without = false, $('host-save').textContent = 'Save the style';
+		host.postMessage({ type: 'save', version: S.trail[S.pos] || 0, toml: toml(), examples: S.untouched ? [] : S.examples });
+	};
 	addEventListener('message', ({ data }) => {
-		if (!data || data.type !== 'open') return;
-		if (data.text) S.examples = [{ name: data.name, text: data.text }], S.at = 0, S.untouched = false;
-		setMode(data.dialect, data.template);
-		showExample();
-		if (data.toml) { $('toml').value = data.toml; readToml(); $('tab-file').click(); }   // the style there is: what to start from
-		render();
+		if (!data) return;
+		if (data.type === 'saved') {
+			const v = S.versions.find(x => x.id === data.version);
+			if (v) v.saved = true, S.lastSaved = { style: { ...v.style }, examples: v.examples }, remember_();
+			$('host-save').textContent = 'Saved';
+			setTimeout(() => { $('host-save').textContent = 'Save the style'; }, 2500);
+			render();
+			return;
+		}
+		if (data.type !== 'open') return;
+		S.dialect = data.dialect, S.template = data.template;
+		$('dialect').value = S.dialect, $('template').checked = S.template;
+		if (data.toml || data.examples.length || data.text || data.history) {
+			try { if (data.history) unpack(data.history); } catch { /* none that can be read */ }
+			S.untouched = false, S.examples = data.examples, S.style = {}, S.hand = {}, S.at = 0, S.text = '';
+			S.pos = S.trail.length - 1;
+			if (data.toml) { $('toml').value = data.toml; readToml('Opened bombus.toml'); } else if (data.examples.length || S.versions.length) commit('Opened without a bombus.toml');
+			S.lastSaved = { style: { ...S.style }, examples: S.examples };
+			if (version()) version().saved = !!data.toml;
+			if (data.text) S.drafts.set('', data.text.replace(/\r\n/g, '\n'));   // the open file: what does it ask of the style
+			choose(S.drafts.has('') ? S.examples.length : 0);
+			learn();
+		} else loadDemo();
 	});
 }
-$('toml').value = '# the Bombus style: nothing to set\n';
-readToml();
-deriveSoon(0);
+$('toml').value = '# paste a bombus.toml here\n';
 render();
 if (host) host.postMessage({ type: 'ready' });
 })();

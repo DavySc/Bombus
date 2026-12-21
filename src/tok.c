@@ -49,6 +49,7 @@ int bm_want_gap(const Bm *m, const Facts *f, const uint8_t *brk, size_t a, size_
 	if (is_comment_kind(kb)) return 1;
 	if (ka == T_BCOMMENT) return 1;
 	if (kb == T_COMMA || kb == T_SEMI) return 0;
+	if (ka == T_COMMA && brk[a] && m->st.lead) return m->st.comma_w - 1;
 	if (ka == T_SEMI) return brk[a] ? 0 : 1;   /* ;with */
 	if (kb == T_RP || ka == T_LP) return 0;
 	if (ka == T_DOT || kb == T_DOT) return 0;
@@ -103,7 +104,7 @@ int bm_frame_word(const Bm *m, size_t i)
 	const Tok *t = &m->t[i];
 	if (t->kind != T_WORD || t->role != R_NONE) return 0;
 	int num = i && m->t[i - 1].kind == T_NUMBER;
-	if (is_word(m, i, "rows") || is_word(m, i, "range") || is_word(m, i, "groups")) return is_word(m, i + 1, "between") || is_word(m, i + 1, "unbounded") || (is_word(m, i + 1, "current") && is_word(m, i + 2, "row"));
+	if (is_word(m, i, "rows") || is_word(m, i, "range") || is_word(m, i, "groups")) return (is_word(m, i + 1, "between") && (is_word(m, i + 2, "unbounded") || (is_word(m, i + 2, "current") && is_word(m, i + 3, "row")) || is_word(m, i + 3, "preceding") || is_word(m, i + 3, "following"))) || is_word(m, i + 1, "unbounded") || (is_word(m, i + 1, "current") && is_word(m, i + 2, "row"));
 	if (is_word(m, i, "unbounded")) return is_word(m, i + 1, "preceding") || is_word(m, i + 1, "following");
 	if (is_word(m, i, "preceding") || is_word(m, i, "following")) return num || (i && is_word(m, i - 1, "unbounded"));
 	return i && is_word(m, i, "row") && is_word(m, i - 1, "current");
@@ -120,16 +121,29 @@ static int word_class(const Bm *m, const Facts *f, size_t i, const char **why)
 	*why = NULL;
 	if (t->kind == T_VAR) return n > 1 && s[1] == '@' ? *why = "a @@ function", WC_FUNCTION : WC_NONE;
 	if (t->kind != T_WORD) return WC_NONE;
-	int r = t->role;
+	int r = t->role, call = i + 1 < m->nt && m->t[i + 1].kind == T_LP;
+	/* left, coalesce, convert: reserved, but functions where they are called; told apart only when the cases differ */
+	if (call && m->st.casing[WC_KEYWORD] != m->st.casing[WC_FUNCTION] && (t->kw == K_coalesce || t->kw == K_nullif || t->kw == K_left || t->kw == K_right || t->kw == K_convert) && bm_builtin_function(s, n)) return *why = "a built-in function", WC_FUNCTION;
 	if (r == R_KEYWORD || (r == R_NONE && bm_reserved_in(t->kw, m->opts & BM_OPT_DIALECT))) return *why = "a keyword", WC_KEYWORD;
 	if (m->st.casing[WC_KEYWORD] == BMS_UPPER && f->mode[i] == MODE_CHECK && bm_frame_word(m, i)) return *why = "a keyword", WC_KEYWORD;   /* half in capitals else */
+	if (m->st.casing[WC_KEYWORD] == BMS_UPPER && t->kw == K_key && i && (tkw(m, i - 1) == K_primary || tkw(m, i - 1) == K_foreign)) return *why = "a keyword", WC_KEYWORD;   /* PRIMARY key else, in PostgreSQL */
 	int after_dot = i && m->t[i - 1].kind == T_DOT, before_dot = i + 1 < m->nt && m->t[i + 1].kind == T_DOT;
 	if (f->mode[i] == MODE_GENERIC) return set_option_word(m, f, i, s, n, after_dot, before_dot) ? *why = "a SET option", WC_KEYWORD : WC_NONE;
 	if (i && tkw(m, i - 1) == K_collate) return WC_NONE;   /* a collation name keeps its case */
 	if (r == R_FUNCTION && !after_dot && bm_builtin_function(s, n)) return *why = "a built-in function", WC_FUNCTION;
 	if (r == R_TYPE && !after_dot && !before_dot && bm_builtin_type_in(s, n, m->opts & BM_OPT_DIALECT)) return *why = "a built-in type", WC_TYPE;
-	if (r == R_NONE && bm_builtin_function(s, n) && i + 1 < m->nt && m->t[i + 1].kind == T_LP) return *why = "a built-in function", WC_FUNCTION;
+	if (r == R_NONE && call && bm_builtin_function(s, n)) return *why = "a built-in function", WC_FUNCTION;
 	return WC_NONE;
+}
+
+/* T-SQL: the word is the name of an object, though it is also a built-in function's: after a dot, after references or
+   index, or a table with a hint of the old form behind it (from log (nolock)) */
+static int names_object(const Bm *m, size_t i)
+{
+	static const char *const hints[] = { "nolock", "readuncommitted", "readcommitted", "readcommittedlock", "repeatableread", "serializable", "holdlock", "updlock", "xlock", "rowlock", "paglock", "tablock", "tablockx", "nowait", "readpast", "noexpand", "snapshot", "index" };
+	if (i && (m->t[i - 1].kind == T_DOT || tkw(m, i - 1) == K_references || tkw(m, i - 1) == K_index)) return 1;
+	if (i + 2 < m->nt && m->t[i + 1].kind == T_LP) for (size_t k = 0; k < sizeof hints / sizeof *hints; k++) if (is_word(m, i + 2, hints[k])) return 1;
+	return 0;
 }
 
 /* Capitals are safe for the word: a word the parser read as a keyword only by its place may be a name in lower case,
@@ -138,6 +152,7 @@ static int word_class(const Bm *m, const Facts *f, size_t i, const char **why)
 static int may_upper(const Bm *m, const Facts *f, size_t i, const char *s, size_t n, int cls)
 {
 	if (m->t[i].kind == T_VAR) return bm_builtin_variable(s, n);
+	if (cls == WC_FUNCTION && !(m->opts & BM_OPT_DIALECT) && names_object(m, i)) return 0;
 	if (cls != WC_KEYWORD || (m->opts & BM_OPT_DIALECT) || (f->mode[i] == MODE_GENERIC && (f->tf[i] & TF_SET_OPTION))) return 1;
 	return bm_known_in(m->t[i].kw, m->opts & BM_OPT_DIALECT) || bm_context_word(s, n);
 }

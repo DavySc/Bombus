@@ -382,7 +382,7 @@ json c.json "d['options']['indent.style']['value'] == 'tab' and d['options']['in
 { sed 's/^/ /;s/^ //' i/tsql/x.sql; printf 'SELECT a\n FROM t\n'; } > i/left.sql
 "$BIN" --infer i/left.sql 2> err > out; [ $? -eq 0 ] || bad "--infer with a place left: not exit 0"
 grep -q '^i/left.sql:[0-9]*:[0-9]*: indent: ' err || bad "--infer: the place left is not shown: $(cat err)"
-grep -q '^# 1 place left in the examples' out || bad "--infer: no summary"
+grep -q '^# with it [0-9]* of the [0-9]* lines of the examples still change: 1 place that' out || bad "--infer: no summary"
 "$BIN" --infer -q i/left.sql 2>&1 > /dev/null | grep -q . && bad "--infer -q: something on stderr"
 "$BIN" --infer --json i/left.sql > c.json
 json c.json "len(d['left']) == d['findings'] == 1 and d['left'][0]['file'] == 'i/left.sql' and d['left'][0]['rule'] == 'indent' and d['left'][0]['column'] == 2" "--infer --json: left"

@@ -51,7 +51,7 @@ void cfg_list_rules(int json);
 /* a place in an example that the derived style does not explain */
 typedef struct { const char *file; size_t line, column; int rule; const char *msg; } CfgPlace;
 void cfg_print_inferred(const CfgOptions *o, const BmShown *shown, const BmInferStats *stats, size_t nfiles,
-                        const CfgPlace *left, size_t nleft, int json);
+                        const CfgPlace *left, size_t nleft, size_t wrong, size_t lines, int json);
 
 const char *cfg_severity_name(int severity);
 void json_string(FILE *o, const char *s);

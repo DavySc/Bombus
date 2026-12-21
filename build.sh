@@ -226,5 +226,6 @@ if command -v zig >/dev/null 2>&1; then
 	if command -v node >/dev/null 2>&1; then web=$(node editors/web/test.mjs build/bombus.wasm build/bombus.exe) || { echo "$web"; echo "web test: FAILED"; exit 1; }; echo "$web" | tail -1
 		node editors/web/playground.mjs build/bombus.wasm build/playground.html >/dev/null
 		page=$(node editors/web/playground.test.cjs build/playground.html) || { echo "$page"; echo "page test: FAILED"; exit 1; }; echo "$page" | tail -1
+		page=$(node editors/web/playground.walk.cjs build/playground.html 1 4 25) || { echo "$page"; echo "page walk: FAILED"; exit 1; }; echo "$page" | tail -1
 	else echo "web test: skipped (no node)"; fi
 else echo "web build: skipped (no zig)"; fi

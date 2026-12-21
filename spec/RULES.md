@@ -222,7 +222,8 @@ written, and no `case` finding).
   where they are.
 - The column: two left of the items', so the comma and its space stand before the item and the items
   line up [`align.leading-comma = "hang"`], or at the items' column, the item two further [`"item"`].
-  Column 0 is the least: `(1, 2)` / `, (3, 4)`.
+  Column 0 is the least: `(1, 2)` / `, (3, 4)`. Without the space [`align.comma-space = "none"`] the comma
+  stands one left of the items: `,b`.
 - A comma stays at the end of its line when it cannot lead: a line comment stands between it and its
   item (`b, -- why`), a comment over more lines before or after it, or its line or the next holds a
   template parameter (T).
@@ -246,6 +247,20 @@ a join's.
   under it.
 - The query after `and exists (` goes at its clause + 4 with `right`, and at the line of the `and` + 4 with
   the others, as after any `(` that ends its line.
+
+**Under the first condition** [`align.conditions = "operand"`, `align.join-conditions = "operand"`]: the `and`/`or`
+lines up with what follows the word: `where a = 1` / `      and b = 2`.
+
+**A clause word alone** [`clauses.where = "own-line"`]: in a query over more lines `where` and `having` stand
+alone, their first condition one indent in; `on` does not follow it. With `align.conditions` = `operand` or
+`indent` the further conditions line up with the first. [`clauses.set = "own-line"`]: in a `set` list over
+more lines `set` stands alone and each assignment is one indent in; a list on one line stays on it.
+
+**A join under its `from`** [`align.join`]: the columns a join that starts a line goes in from its `from`.
+
+**Later ctes and rows** [`align.ctes = "with"`]: a cte after the first starts at the column of its `with` (a
+leading comma too), not under the first cte. [`align.values = "first"`]: when the first row stands on the line
+of its `values`, the rows after it line up under it, not under the insert.
 
 **The first item** [`lists.first-item = "same-line"`]: in a vertical `select`, `group by` or `order by` list
 the first item stands on the line of its keyword (after `distinct`, `top n`), in a subquery too, and the
@@ -273,7 +288,9 @@ line. A `case` on one line stays on one line, and a simple `case` keeps `then` o
 
 **Blank lines** [`blank-lines.max`]: how many may stand in a row wherever B lets one stand; more are cut to
 that many, and none is ever added. [`blank-lines.in-blocks = "keep"`]: those after `begin` and before
-`end` stay too, up to as many. Inside a query there is none in any style.
+`end` stay too, up to as many. Inside a query there is
+none, but around a top-level `union`; with [`blank-lines.in-queries = "keep"`] those the author wrote stay, up to as
+many.
 
 **Tabs** [`indent.style = "tab"`]: a line's indentation is as many tabs as fit in its column, then fewer
 spaces than a tab: no column of a rule changes, only how it is written (`and` at +2 under a `where` at 4

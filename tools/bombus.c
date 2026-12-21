@@ -528,15 +528,36 @@ static int infer(Run *r, CfgOptions *o, const Examples *x, size_t nfiles)
 	int e = bm_infer(t, x->n, &o->opt, &o->style, sh, &stats);
 	free(t);
 	if (e || !stats.tokens) { free(sh); return e ? e : 1; }
+	/* statements that do not parse show nothing: said whatever -q is, for the style then comes from the rest alone */
+	if (stats.skipped) {
+		size_t all = 0, failed = 0;
+		for (size_t i = 0; i < x->n; i++) {
+			BmStats ps;
+			if (bm_parse_stats(x->e[i].src, x->e[i].n, &o->opt, &ps, NULL, NULL) == 0) all += ps.statements, failed += ps.failed;
+		}
+		fprintf(stderr, "bombus: %zu of the %zu statements in the examples %s not parse and show nothing; is --dialect right?\n", failed, all, all == 1 ? "does" : "do");
+		if (failed >= all) { free(sh); return 2; }
+	}
 	use_options(r, o);
+	size_t wrong = 0, lines = 0;   /* the lines with a place no option explains, of all */
 	for (int say = 0; say < 1 + (!r->json && !r->quiet); say++) {   /* collect them; then, the style printed, show the first */
 		size_t k = 0;
-		for (size_t i = 0; i < x->n && k < LEFT && !e; i++) {
+		for (size_t i = 0; i < x->n && !e; i++) {
 			const Example *ex = &x->e[i];
 			BmFinding *fs;
 			size_t nf, pos = 0, line = ex->line0, lstart = 0;
 			if ((e = bm_check(ex->src, ex->n, &r->opt, &fs, &nf, NULL)) != 0) break;
 			r->name = ex->name, r->base = ex->base;
+			if (!say) {
+				size_t upto = 0;   /* the start of the line after the last one counted */
+				lines += lines_in(ex->src, ex->n) + (ex->n && ex->src[ex->n - 1] != '\n');
+				for (size_t j = 0; j < nf; j++) {
+					if (fs[j].rule < BM_WHITESPACE || bm_rule_is_lint(fs[j].rule) || (upto && fs[j].at < upto)) continue;
+					wrong++;
+					const char *nl = memchr(ex->src + fs[j].at, '\n', ex->n - fs[j].at);
+					upto = nl ? (size_t)(nl - ex->src) + 1 : ex->n + 1;
+				}
+			}
 			for (size_t j = 0; j < nf && k < LEFT; j++) {
 				if (fs[j].rule < BM_WHITESPACE || bm_rule_is_lint(fs[j].rule)) continue;
 				if (say) { if (k < SHOWN) print_finding(r, ex->src, ex->line0, &fs[j], &pos, &line, &lstart); }
@@ -549,10 +570,10 @@ static int infer(Run *r, CfgOptions *o, const Examples *x, size_t nfiles)
 			bm_free_findings(NULL, fs);
 		}
 		if (e || say) break;
-		cfg_print_inferred(o, sh, &stats, nfiles, left, nleft, r->json);
+		cfg_print_inferred(o, sh, &stats, nfiles, left, nleft, wrong, lines, r->json);
 		fflush(stdout);
 		if (!r->json && !r->quiet && stats.findings)
-			fprintf(stderr, "bombus: %zu place%s in the examples that no option explains (the Bombus style: %zu)%s\n", stats.findings, stats.findings == 1 ? "" : "s", stats.preset_findings, stats.findings > SHOWN ? "; the first of them:" : ":");
+			fprintf(stderr, "bombus: %zu place%s in the examples, on %zu of the %zu lines, that no option explains (the Bombus style: %zu); bombus will change them%s\n", stats.findings, stats.findings == 1 ? "" : "s", wrong, lines, stats.preset_findings, stats.findings > SHOWN ? "; the first of them:" : ":");
 	}
 	free(sh);
 	return e;

@@ -383,7 +383,7 @@ static int format_run(const char *src, size_t len, const BmOptions *opt, char **
 		if (pr < 0) { r = -1; break; }
 		if (pr > 0) break;
 		/* deep nesting indents every line: past 16 times the input (and a floor for small texts) the text is kept as written */
-		if (on > (size_t)m.maxexp * len + 65536) { fail = "not formatted: the output would be more times the input than BmOptions.max_expansion allows"; break; }
+		if (on / (m.st.unit > 4 ? (size_t)(m.st.unit + 3) / 4 : 1) > (size_t)m.maxexp * len + 65536) { fail = "not formatted: the output would be more times the input than BmOptions.max_expansion allows"; break; }
 		Bm v;
 		init(&v, o, on, opt);
 		if (eol) v.eol = eol;

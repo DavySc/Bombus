@@ -1335,7 +1335,7 @@ static void evidence(const BmShown *s, char *b, size_t n)
 	default: snprintf(b, n, "not shown");
 	}
 }
-void cfg_print_inferred(const CfgOptions *co, const BmShown *shown, const BmInferStats *st, size_t nfiles, const CfgPlace *left, size_t nleft, int json)
+void cfg_print_inferred(const CfgOptions *co, const BmShown *shown, const BmInferStats *st, size_t nfiles, const CfgPlace *left, size_t nleft, size_t wrong, size_t lines, int json)
 {
 	static const char *const how[] = { "no", "guessed", "shown", "mixed" };
 	BmOptions o = cfg_options(co);
@@ -1351,7 +1351,7 @@ void cfg_print_inferred(const CfgOptions *co, const BmShown *shown, const BmInfe
 			json_value(&inf, v);
 			printf(",\"how\":\"%s\",\"places\":%zu,\"against\":%zu,\"default\":%s}", how[shown[i].how & 3], shown[i].places, shown[i].against, !strcmp(v, inf.preset) ? "true" : "false");
 		}
-		printf("},\"findings\":%zu,\"presetFindings\":%zu,\"skipped\":%zu,\"tokens\":%zu,\"left\":[", st->findings, st->preset_findings, st->skipped, st->tokens);
+		printf("},\"findings\":%zu,\"presetFindings\":%zu,\"skipped\":%zu,\"tokens\":%zu,\"linesLeft\":%zu,\"lines\":%zu,\"left\":[", st->findings, st->preset_findings, st->skipped, st->tokens, wrong, lines);
 		for (size_t i = 0; i < nleft; i++) {
 			fputs(i ? ",{\"file\":" : "{\"file\":", stdout);
 			json_string(stdout, left[i].file);
@@ -1362,7 +1362,13 @@ void cfg_print_inferred(const CfgOptions *co, const BmShown *shown, const BmInfe
 		puts("]}");
 		return;
 	}
-	printf("# bombus.toml: a style derived from %zu example%s\nversion = 1\n", nfiles, nfiles == 1 ? "" : "s");
+	printf("# bombus.toml: a style derived from %zu example%s\n", nfiles, nfiles == 1 ? "" : "s");
+	/* first how well it fits: with much left the style is one Bombus cannot write */
+	if (!wrong) puts("# it writes the examples just as they are");
+	else printf("# with it %zu of the %zu lines of the examples still change: %zu place%s that no option explains (the Bombus style: %zu)\n",
+	            wrong, lines, st->findings, st->findings == 1 ? "" : "s", st->preset_findings);
+	if (st->skipped) printf("# %zu statement%s not parse and show%s nothing\n", st->skipped, st->skipped == 1 ? " does" : "s do", st->skipped == 1 ? "s" : "");
+	puts("version = 1");
 	if (o.dialect != BM_TSQL) printf("dialect = \"%s\"\n", o.dialect == BM_DB2 ? "db2" : "pg");
 	if (o.flags & BM_TEMPLATE) puts("template = true");
 	puts("\n# where the examples differ from the Bombus style");
@@ -1390,7 +1396,4 @@ void cfg_print_inferred(const CfgOptions *co, const BmShown *shown, const BmInfe
 			putchar('\n');
 		}
 	}
-	printf("\n# %zu place%s left in the examples that no option explains (the Bombus style: %zu)", st->findings, st->findings == 1 ? "" : "s", st->preset_findings);
-	if (st->skipped) printf("; %zu statement%s not parse and show%s nothing", st->skipped, st->skipped == 1 ? " does" : "s do", st->skipped == 1 ? "s" : "");
-	putchar('\n');
 }

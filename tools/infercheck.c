@@ -37,6 +37,20 @@ static char *format(const char *s, size_t n, unsigned opts, const BmStyle *st, s
 	if (bm_format(s, n, &o, &out, on, NULL, NULL)) { fprintf(stderr, "infercheck: format failed\n"); exit(2); }
 	return out;
 }
+static size_t layout_findings(const BmText *t, size_t n, const BmOptions *opt, const BmStyle *st)
+{
+	BmOptions o = *opt;
+	o.style = st;
+	size_t c = 0;
+	for (size_t i = 0; i < n; i++) {
+		BmFinding *f;
+		size_t nf;
+		if (bm_check(t[i].src, t[i].len, &o, &f, &nf, NULL)) { fprintf(stderr, "infercheck: check failed\n"); exit(2); }
+		for (size_t k = 0; k < nf; k++) c += f[k].rule >= BM_WHITESPACE && f[k].rule <= BM_BREAK;
+		bm_free_findings(NULL, f);
+	}
+	return c;
+}
 /* lines that are the same, walking both; *all: the lines of a */
 static size_t same_lines(const char *a, size_t an, const char *b, size_t bn, size_t *all)
 {
@@ -128,9 +142,8 @@ int main(int argc, char **argv)
 		BmOptions o = bm_options_from_bits(opts);
 		BmStyle got, none = BM_STYLE_INIT;
 		BmShown sh[128];
-		BmInferStats stats;
 		clock_t t0 = clock();
-		if (bm_option_count() > 128 || bm_infer(ex, ne, &o, &got, sh, &stats)) { fprintf(stderr, "infercheck: bm_infer failed\n"); return 2; }
+		if (bm_option_count() > 128 || bm_infer(ex, ne, &o, &got, sh, NULL)) { fprintf(stderr, "infercheck: bm_infer failed\n"); return 2; }
 		secs += (double)(clock() - t0) / CLOCKS_PER_SEC;
 		for (int m = 0; m < 2; m++) {
 			size_t s = 0, l = 0;
@@ -155,7 +168,10 @@ int main(int argc, char **argv)
 			claimed++;
 			if (!strcmp(a, b)) continue;
 			if (!strcmp(a, "keep")) { stricter++; continue; }
-			if (!noise && !stats.findings) { same_text++; continue; }   /* the examples are written the same in both (a tab-indented text in tabs of 4 or 5) */
+			/* the examples do not tell the two apart (tabs of 4 or 5; and/or one indent in or under the first condition of a where alone on its line) */
+			BmStyle as = got;
+			bm_style_set(&as, inf.key, a, NULL);
+			if (!noise && layout_findings(ex, ne, &o, &got) <= layout_findings(ex, ne, &o, &as)) { same_text++; continue; }
 			wrong++;
 			if (verbose || !noise) printf("WRONG round %d (seed %llu): %s is %s, derived %s (places %zu, against %zu); --set %s\n", r, (unsigned long long)seed, inf.key, a, b, sh[i].places, sh[i].against, opts_text);
 		}

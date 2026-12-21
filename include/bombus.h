@@ -92,8 +92,12 @@ enum { BMS_L_SELECT, BMS_L_GROUP_BY, BMS_L_ORDER_BY, BMS_L_DECLARE, BMS_L_SET, B
        BMS_L_SLOTS = 12 };                                                   /* list_form's index, with room to grow */
 enum { BMS_ON_OWN_LINE = 1, BMS_ON_JOIN_LINE = 2 };                          /* join_on */
 enum { BMS_THEN_KEEP = 1, BMS_THEN_OWN_LINE = 2, BMS_THEN_WHEN_LINE = 3 };   /* case_then */
-enum { BMS_COND_RIGHT = 1, BMS_COND_INDENT = 2, BMS_COND_UNDER = 3 };        /* conditions, join_conditions */
-enum { BMS_BLANK_REMOVE = 1, BMS_BLANK_KEEP = 2 };                           /* blank_in_blocks */
+enum { BMS_COND_RIGHT = 1, BMS_COND_INDENT = 2, BMS_COND_UNDER = 3, BMS_COND_OPERAND = 4 };   /* conditions, join_conditions */
+enum { BMS_BLANK_REMOVE = 1, BMS_BLANK_KEEP = 2 };                           /* blank_in_blocks, blank_in_queries */
+enum { BMS_WORD_SAME_LINE = 1, BMS_WORD_ALONE = 2 };                         /* where_first, set_first */
+enum { BMS_COMMA_SPACE = 1, BMS_COMMA_TIGHT = 2 };                           /* comma_space */
+enum { BMS_CTES_FIRST = 1, BMS_CTES_WITH = 2 };                              /* align_ctes */
+enum { BMS_ROWS_INSERT = 1, BMS_ROWS_FIRST = 2 };                            /* align_values */
 enum { BMS_EOL_KEEP = 1, BMS_EOL_LF = 2, BMS_EOL_CRLF = 3 };                 /* eol */
 enum { BMS_FINAL_KEEP = 1, BMS_FINAL_ALWAYS = 2 };                           /* final_newline */
 enum { BMS_OFF = 1, BMS_INFO = 2, BMS_WARNING = 3, BMS_ERROR = 4 };          /* severity[] */
@@ -109,14 +113,18 @@ typedef struct {
 	unsigned char join_on;          /* BMS_ON_* */
 	unsigned char case_then;        /* BMS_THEN_* */
 	unsigned char conditions, join_conditions;   /* BMS_COND_* */
-	unsigned char align_on, align_nested, align_params, align_declare, align_set;   /* 1 + the columns (0 to 12) */
+	unsigned char where_first, set_first;   /* BMS_WORD_* */
+	unsigned char comma_space;      /* BMS_COMMA_SPACE, BMS_COMMA_TIGHT */
+	unsigned char align_ctes, align_values;   /* BMS_CTES_*, BMS_ROWS_* */
+	unsigned char align_join, align_on, align_nested, align_params, align_declare, align_set;   /* 1 + the columns (0 to 12) */
 	unsigned char max_blank_lines;  /* 1 to 3 */
-	unsigned char blank_in_blocks;  /* BMS_BLANK_* */
+	unsigned char blank_in_queries, blank_in_blocks;   /* BMS_BLANK_* */
 	unsigned char eol;              /* BMS_EOL_* */
 	unsigned char final_newline;    /* BMS_FINAL_* */
 	unsigned char first_item;       /* BMS_FIRST_* */
 	unsigned char list_form[BMS_L_SLOTS];     /* by BMS_L_*: BMS_LIST_* */
 	unsigned char severity[BMS_RULE_SLOTS];   /* by BM_* rule: BMS_OFF to BMS_ERROR (a layout rule: not BMS_OFF) */
+	unsigned char reserved0;        /* 0 */
 	unsigned short long_line;       /* 40 to 10000 columns */
 	unsigned short tsql_target;     /* 2016, 2017, 2019, 2022, 2025; 0: by BmOptions.today */
 	unsigned char reserved[2];      /* 0 (no padding: a later field here is refused, not ignored) */

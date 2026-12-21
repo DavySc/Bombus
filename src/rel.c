@@ -189,6 +189,7 @@ static void set_cond(R *r, size_t op, size_t gt, int cond, const char *right)
 	switch (cond) {
 	case BMS_COND_INDENT: set(r, op, REL_LINE, gt, r->m->st.unit, "and/or one indent under the line of its where/having/on/when"); break;
 	case BMS_COND_UNDER: set(r, op, REL_COL, gt, 0, "and/or under its where/having/on/when"); break;
+	case BMS_COND_OPERAND: set(r, op, REL_COL, next_sig(r->m, gt + 1), 0, "and/or under the first condition"); break;
 	default: set(r, op, REL_RIGHT, gt, 0, right);
 	}
 }
@@ -355,7 +356,7 @@ static void relations(R *r)
 		}
 		case N_FROM:
 			CHILDREN(ch, i) {
-				if (m->n[ch].kind == N_JOIN) set_node(r, ch, bk, a, 0, "a join under its from");
+				if (m->n[ch].kind == N_JOIN) set_node(r, ch, bk, a, D(D_JOIN));
 				else if (ch != i + 1 && m->n[ch].z > m->n[ch].a && tkind_before(m, first_sig(m, ch)) == T_COMMA)
 					set_node(r, ch, REL_COL, first_sig(m, i + 1), 0, "a table after a comma: under the first table");
 			}
@@ -365,6 +366,9 @@ static void relations(R *r)
 				if (m->n[ch].kind == N_JOIN) set_node(r, ch, bk, a, D(D_NESTED_JOIN));
 				if (m->n[ch].kind == N_ON) set_node(r, ch, bk, a, D(D_ON));
 			}
+			break;
+		case N_WHERE: case N_HAVING:
+			if (m->st.where_alone) set(r, next_sig(m, a + 1), bk, a, D(D_WHERE_ALONE));
 			break;
 		case N_AND: case N_OR: {
 			size_t left = i + 1;
@@ -462,7 +466,10 @@ static void relations(R *r)
 			/* the ctes after the first: under the first (a leading comma moves to the line before) */
 			if (cte < n->end && m->n[cte].kind == N_CTE)
 				CHILDREN(ch, i) if (ch != cte && m->n[ch].kind == N_CTE && tkind_before(m, first_sig(m, ch)) == T_COMMA)
-					set_node(r, ch, REL_COL, first_sig(m, cte), 0, "a cte after a comma: under the first");
+					{
+						if (m->st.ctes_with) set_node(r, ch, bk, a, m->st.lead ? m->st.hang : 0, "a cte after a comma: under its with");
+						else set_node(r, ch, REL_COL, first_sig(m, cte), 0, "a cte after a comma: under the first");
+					}
 			uint32_t par = f->parent[i];
 			if (par != UINT32_MAX && n->end < m->n[par].end) set_node(r, n->end, bk, a, 0, "the query after its ctes under with");
 			break;
@@ -489,7 +496,8 @@ static void relations(R *r)
 			break;
 		case N_SET_LIST: {
 			size_t nth = 0;
-			CHILDREN(ch, i) if (m->n[ch].kind == N_ASSIGN && nth++) set_node(r, ch, bk, a, D(D_SET_UNDER));
+			int alone = m->st.set_alone && i + 1 < n->end && r->brk[first_sig(m, i + 1)];
+			CHILDREN(ch, i) if (m->n[ch].kind == N_ASSIGN && (nth++ || alone)) set_node(r, ch, bk, a, D(alone ? D_SET_ALONE : D_SET_UNDER));
 			break;
 		}
 		case N_INSERT:
@@ -502,7 +510,11 @@ static void relations(R *r)
 		case N_VALUES: {
 			uint32_t par = f->parent[i];
 			int ins = par != UINT32_MAX && m->n[par].kind == N_INSERT;
-			CHILDREN(ch, i) set_node(r, ch, REL_ACOL, ins ? first_sig(m, par) : a, 0, "a values row under its insert");
+			size_t row = i + 1 < n->end ? first_sig(m, i + 1) : a;
+			CHILDREN(ch, i) {
+				if (m->st.rows_first && ch != i + 1 && !r->brk[row]) set_node(r, ch, REL_COL, row, 0, "a values row under the first");
+				else set_node(r, ch, REL_ACOL, ins ? first_sig(m, par) : a, 0, "a values row under its insert");
+			}
 			break;
 		}
 		case N_DECLARE_TABLE:
@@ -583,7 +595,7 @@ int32_t bm_rel_col(const Bm *m, const Rel *rel, const uint8_t *brk, const int32_
 	case REL_ACOL: d += bm_glued_semi(m, brk, a) ? col[a - 1] : col[a]; break;
 	case REL_LINE: {   /* a line that starts with a leading comma: the item after it */
 		size_t f = rel->lfirst[a];
-		d += col[f] + (m->st.lead && m->t[f].kind == T_COMMA ? 2 : 0);
+		d += col[f] + (m->st.lead && m->t[f].kind == T_COMMA ? m->st.comma_w : 0);
 		break;
 	}
 	case REL_RIGHT: return col[a] + (int32_t)(m->t[a].e - m->t[a].s) - (int32_t)(m->t[t].e - m->t[t].s) + d;

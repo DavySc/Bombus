@@ -215,6 +215,75 @@ static const Case cases[] = {
 	{ "lists.first-item", "same-line", "comma=leading", 0,
 	  "select a,\n    b\nfrom t\norder by\n    a,\n    b\n",
 	  "select a\n     , b\nfrom t\norder by a\n       , b\n" },
+	{ "lists.first-item", "same-line", NULL, 0,   /* what fmt: off keeps is left alone */
+	  "select   1;\nselect\n-- fmt: off\ntop 10\n    a,   b\n-- fmt: on\nfrom t;\nselect   2;\n",
+	  "select 1;\nselect\n-- fmt: off\ntop 10\n    a,   b\n-- fmt: on\nfrom t;\nselect 2;\n" },
+	{ "function-case", "upper", "keyword-case=upper", 0,   /* the names of objects that are also functions' */
+	  "select l.id from log (nolock) join dbo.rank (nolock) on rank.id = log.id\ncreate table t (a int references rank (id), b as dbo.format(a), index checksum (b))\n",
+	  "SELECT l.id FROM log(nolock) JOIN dbo.rank(nolock) ON rank.id = log.id\nCREATE TABLE t (a int REFERENCES rank(id), b AS dbo.format(a), INDEX checksum(b))\n" },
+	{ "function-case", "upper", NULL, 0,   /* left and coalesce are reserved, and functions where they are called */
+	  "create table t (a int, b as coalesce(a, 1), c as left(a, 1), d as isnull(a, 1))\n",
+	  "create table t (a int, b as COALESCE (a, 1), c as LEFT (a, 1), d as ISNULL(a, 1))\n" },
+	{ "keyword-case", "upper", NULL, 0,   /* a column named range is no window frame */
+	  "create table t (range int, constraint c check (range between 1 and 2))\nselect sum(a) over (order by b rows between 1 preceding and current row) from t\n",
+	  "CREATE TABLE t (range int, CONSTRAINT c CHECK (range BETWEEN 1 AND 2))\nSELECT sum(a) OVER (ORDER BY b ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t\n" },
+	{ "keyword-case", "upper", NULL, BM_OPT_PG,
+	  "create table t (id integer primary key, k integer, foreign key (k) references u (id));\n",
+	  "CREATE TABLE t (id integer PRIMARY KEY, k integer, FOREIGN KEY (k) REFERENCES u (id));\n" },
+	{ "clauses.where", "same-line", NULL, 0,
+	  "select a from t\nwhere\na = 1 and b = 2\n",
+	  "select a\nfrom t\nwhere a = 1\n  and b = 2\n" },
+	{ "clauses.where", "own-line", "align.conditions=operand", 0,
+	  "select a from t where a = 1\nselect a from t\nwhere a = 1 and (b = 2 or c = 3)\ngroup by a having count(*) > 1\nupdate t\nset a = 1 where b = 2\n",
+	  "select a from t where a = 1\nselect a\nfrom t\nwhere\n    a = 1\n    and (b = 2 or c = 3)\ngroup by a\nhaving\n    count(*) > 1\nupdate t\nset a = 1\nwhere\n    b = 2\n" },
+	{ "clauses.set", "same-line", NULL, 0,
+	  "update t set\na = 1,\nb = 2\n",
+	  "update t\nset a = 1,\n    b = 2\n" },
+	{ "clauses.set", "own-line", "indent.width=2", 0,
+	  "update t set a = 1, b = 2\nupdate t\nset a = 1,\nb = 2\nwhere c = 3\n",
+	  "update t set a = 1, b = 2\nupdate t\nset\n  a = 1,\n  b = 2\nwhere c = 3\n" },
+	{ "align.join", "0", NULL, 0,
+	  "select a\nfrom t\n  join u on u.a = t.a\n",
+	  "select a\nfrom t\njoin u\n  on u.a = t.a\n" },
+	{ "align.join", "4", NULL, 0,
+	  "select a\nfrom t\njoin u on u.a = t.a\nleft join v on v.a = t.a and v.b = 1\n",
+	  "select a\nfrom t\n    join u\n      on u.a = t.a\n    left join v\n      on v.a = t.a\n     and v.b = 1\n" },
+	{ "align.join", "5", NULL, 0,
+	  "delete t\nfrom t join u on u.a = t.a\nwhere t.b = 1\n",
+	  "delete t\nfrom t\n     join u\n       on u.a = t.a\nwhere t.b = 1\n" },
+	{ "align.comma-space", "space", "comma=leading", 0,
+	  "select a\n,b\nfrom t\n",
+	  "select\n    a\n  , b\nfrom t\n" },
+	{ "align.comma-space", "none", "comma=leading", 0,
+	  "select a,\nb, f(c, d)\nfrom t\nwhere x in (1, 2)\n",
+	  "select\n    a\n   ,b\n   ,f(c, d)\nfrom t\nwhere x in (1, 2)\n" },
+	{ "align.ctes", "first", NULL, 0,
+	  "with a as (\nselect 1 as x\n),\nb as (\nselect 2 as y\n)\nselect *\nfrom a, b\n",
+	  "with a as (\n    select 1 as x\n),\n     b as (\n         select 2 as y\n     )\nselect *\nfrom a, b\n" },
+	{ "align.ctes", "with", NULL, 0,
+	  "with a as (\nselect 1 as x\n),\nb as (\nselect 2 as y\n)\nselect *\nfrom a, b\n",
+	  "with a as (\n    select 1 as x\n),\nb as (\n    select 2 as y\n)\nselect *\nfrom a, b\n" },
+	{ "align.ctes", "with", "comma=leading", 0,
+	  "begin\nwith a as (\nselect 1 as x\n),\nb as (\nselect 2 as y\n)\nselect *\nfrom a, b\nend\n",
+	  "begin\n    with a as (\n        select 1 as x\n    )\n    , b as (\n          select 2 as y\n      )\n    select *\n    from a, b\nend\n" },
+	{ "align.values", "insert", NULL, 0,
+	  "insert into t (a, b)\nvalues (1, 2),\n(3, 4)\n",
+	  "insert into t (a, b)\nvalues (1, 2),\n(3, 4)\n" },
+	{ "align.values", "first", NULL, 0,
+	  "insert into t (a, b)\nvalues (1, 2),\n(3, 4)\n",
+	  "insert into t (a, b)\nvalues (1, 2),\n       (3, 4)\n" },
+	{ "align.conditions", "operand", NULL, 0,
+	  "select a\nfrom t\nwhere a = 1 and b = 2\ngroup by a\nhaving a > 1 and b > 2\n",
+	  "select a\nfrom t\nwhere a = 1\n      and b = 2\ngroup by a\nhaving a > 1\n       and b > 2\n" },
+	{ "align.join-conditions", "operand", NULL, 0,
+	  "select a\nfrom t\njoin u on u.a = t.a and u.b = 1\n",
+	  "select a\nfrom t\njoin u\n  on u.a = t.a\n     and u.b = 1\n" },
+	{ "blank-lines.in-queries", "remove", NULL, 0,
+	  "select a\n\nfrom t\n",
+	  "select a\nfrom t\n" },
+	{ "blank-lines.in-queries", "keep", NULL, 0,
+	  "with a as (\n\nselect 1 as x\n\n)\n\n\nselect *\nfrom a\n",
+	  "with a as (\n\n    select 1 as x\n\n)\n\nselect *\nfrom a\n" },
 	{ "lists.group-by", "keep", NULL, 0,
 	  "select a from t group by a, b\nselect a from t group by a,\nb\n",
 	  "select a from t group by a, b\nselect a\nfrom t\ngroup by\n    a,\n    b\n" },
@@ -620,8 +689,9 @@ static void test_refused(void)
 	STYLE_IS(size, 0, "style"); STYLE_IS(size, sizeof(size_t), "style"); STYLE_IS(size, 65537, "style");
 	STYLE_IS(preset, 2, "preset"); STYLE_IS(indent_style, 3, "indent.style"); STYLE_IS(indent_width, 9, "indent.width");
 	STYLE_IS(keyword_case, 4, "keyword-case"); STYLE_IS(function_case, 4, "function-case"); STYLE_IS(type_case, 4, "type-case");
-	STYLE_IS(comma, 3, "comma"); STYLE_IS(leading_comma, 3, "align.leading-comma"); STYLE_IS(join_on, 3, "joins.on"); STYLE_IS(case_then, 4, "case.then");
-	STYLE_IS(conditions, 4, "align.conditions"); STYLE_IS(join_conditions, 4, "align.join-conditions");
+	STYLE_IS(comma, 3, "comma"); STYLE_IS(where_first, 3, "clauses.where"); STYLE_IS(set_first, 3, "clauses.set"); STYLE_IS(comma_space, 3, "align.comma-space"); STYLE_IS(align_ctes, 3, "align.ctes");
+	STYLE_IS(align_values, 3, "align.values"); STYLE_IS(align_join, 14, "align.join"); STYLE_IS(blank_in_queries, 3, "blank-lines.in-queries"); STYLE_IS(first_item, 3, "lists.first-item"); STYLE_IS(leading_comma, 3, "align.leading-comma"); STYLE_IS(join_on, 3, "joins.on"); STYLE_IS(case_then, 4, "case.then");
+	STYLE_IS(conditions, 5, "align.conditions"); STYLE_IS(join_conditions, 5, "align.join-conditions");
 	STYLE_IS(align_on, 14, "align.join-on"); STYLE_IS(align_nested, 14, "align.nested-join"); STYLE_IS(align_params, 14, "align.routine-parameters");
 	STYLE_IS(align_declare, 14, "align.declare"); STYLE_IS(align_set, 255, "align.set");
 	STYLE_IS(max_blank_lines, 4, "blank-lines.max"); STYLE_IS(blank_in_blocks, 3, "blank-lines.in-blocks");
@@ -1035,6 +1105,7 @@ static void test_samples(void)
 	}
 	used[N_TRUNCATE] = used[N_USE] = 1;   /* the parser reads both as generic statements */
 	for (int k = N_NONE + 1; k < N_COUNT; k++) CHECK(used[k], "no sample has a node of kind %s", bm_node_name(k));
+	slot[D_WHERE_ALONE] = slot[D_SET_ALONE] = 1;   /* not in the Bombus style: the cases of clauses.* */
 	for (int d = 0; d < D_COUNT; d++) CHECK(slot[d], "no sample has a line placed by: %s", bm_deltas[d].text);
 }
 

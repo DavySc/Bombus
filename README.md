@@ -22,8 +22,15 @@ through the caller's allocator.
 
 ## Configuration
 
-In VS Code run **Bombus: Configure Style**: a page that derives the style from the open file, shows it on other
-SQL, and lets you tweak it before it writes `bombus.toml` (`build/playground.html` is the same page for a browser).
+In VS Code run **Bombus: Configure Style** (`build/playground.html` is the same page for a browser). Paste SQL that is
+laid out the way you like: the page shows which settings it asks for, old value and new, and nothing changes until you
+take them. Every example stays as a test of the style. When you find SQL that comes out wrong, paste it the way it
+should look: a change that would lay out an earlier example differently, or that stops checking something, is not
+ticked, and says so. The history keeps every state of the style and its examples, so a good one is always a click away.
+Saving writes `bombus.toml`, and the examples to `.bombus/examples`; commit both, and check them in your build:
+
+    bombus --check .bombus/examples/*.sql
+
 On the command line, give examples, get a configuration, tweak it:
 
     bombus --infer good/*.sql > bombus.toml

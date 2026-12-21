@@ -122,7 +122,16 @@ function styleSettings(cfg, bad) {
 	return out;
 }
 
-const real = f => { try { return fs.realpathSync(f); } catch { return path.resolve(f); } };
+// where f is once links are followed; of what is not there yet: from the nearest folder that is, or where a broken link points
+function real(f, depth = 0) {
+	f = path.resolve(f);
+	try { return fs.realpathSync(f); } catch { /* not there, or a broken link */ }
+	const up = path.dirname(f);
+	if (up === f || depth > 40) return f;
+	let to;
+	try { to = fs.readlinkSync(f); } catch { /* no link */ }
+	return to === undefined ? path.join(real(up, depth + 1), path.basename(f)) : real(path.resolve(real(up, depth + 1), to), depth + 1);
+}
 function inside(file, folder) {
 	const rel = path.relative(real(folder), real(file));
 	return !!rel && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
@@ -458,25 +467,88 @@ function stylePage() {
 	return fs.readFileSync(file, 'utf8').replace('<head>', () => `<head>\n<meta http-equiv="Content-Security-Policy" content="${csp}">`).replace(/<script(?=[ >])/g, `<script nonce="${nonce}"`);
 }
 // the open file as the example and the workspace's bombus.toml, when there are any; the page writes the file, on asking
+// ---- the style page: bombus.toml, and the examples that are its tests, in .bombus/examples ----
+
+const EXAMPLES = path.join('.bombus', 'examples'), EXAMPLE = /^[\w-][\w .-]{0,95}\.sql$/i, HEAD = '# the code style of this folder, for bombus';
+const lf = s => s.replace(/\r\n/g, '\n');
+
+// what is on disk, links out of the folder left out: { name, toml, examples: Map }
+function styleOnDisk(folder) {
+	const out = { name: ['bombus.toml', '.bombus.toml'].find(f => fs.existsSync(path.join(folder, f))) || 'bombus.toml', toml: '', examples: new Map() };
+	const file = path.join(folder, out.name), dir = path.join(folder, EXAMPLES);
+	try { if (inside(file, folder) && fs.statSync(file).size <= 65536) out.toml = fs.readFileSync(file, 'utf8'); } catch { /* there is none */ }
+	let names = [];
+	try { if (inside(dir, folder)) names = fs.readdirSync(dir).filter(f => EXAMPLE.test(f)).sort().slice(0, MAX_FILES); } catch { /* there are none */ }
+	for (const f of names) try {
+		const st = fs.lstatSync(path.join(dir, f));
+		if (st.isFile() && st.size <= 1e6) out.examples.set(f, lf(fs.readFileSync(path.join(dir, f), 'utf8')));
+	} catch { /* gone, or not readable */ }
+	return out;
+}
+const sameOnDisk = (a, b) => a.name === b.name && a.toml === b.toml && a.examples.size === b.examples.size && [...a.examples].every(([f, t]) => b.examples.get(f) === t);
+
+// writes what the page has.  seen: what the page knows of the disk; returns what is there afterwards, 'load' to show the page what is there, or nothing
+async function saveStyle(folder, seen, m) {
+	const examples = new Map(m.examples.map(e => [e.name, lf(e.text)])), now = styleOnDisk(folder);
+	const file = path.join(folder, now.name), dir = path.join(folder, EXAMPLES);
+	const no = why => { vscode.window.showErrorMessage(`Bombus: ${why}`); };
+	if (fs.lstatSync(file, { throwIfNoEntry: false }) && !inside(file, folder)) return no(`${file} is a link that leaves the folder; not replaced`);
+	if (!inside(dir, folder)) return no(`${dir} is a link that leaves the folder; not used`);
+	const dropped = [...now.examples.keys()].filter(f => !examples.has(f) && seen.examples.has(f));
+	if (!sameOnDisk(now, seen)) {
+		const pick = await vscode.window.showWarningMessage(`${now.name} or its examples changed since this page read them. Replace them with what the page has?`, { modal: true }, 'Replace', 'Show what is there');
+		if (pick === 'Show what is there') return 'load';
+		if (pick !== 'Replace') return;
+	} else if (now.toml && !now.toml.startsWith(HEAD) && await vscode.window.showWarningMessage(`${file} was not written by this page: its comments and its order are not kept. Replace it?`, { modal: true }, 'Replace') !== 'Replace') return;
+	try {
+		if (examples.size) await fs.promises.mkdir(dir, { recursive: true });
+		for (const [f, text] of examples) {
+			if (now.examples.get(f) === text) continue;
+			const to = path.join(dir, f), st = fs.lstatSync(to, { throwIfNoEntry: false });
+			if (st && !st.isFile()) return no(`${to} is not a plain file; not replaced`);
+			await fs.promises.writeFile(to, text);
+		}
+		await fs.promises.writeFile(file, m.toml);
+		for (const f of dropped) await fs.promises.unlink(path.join(dir, f));
+	} catch (e) { return no(`cannot write the style (${e.message})`); }
+	configChanged();
+	return styleOnDisk(folder);
+}
+
 async function configureStyle() {
 	const ed = vscode.window.activeTextEditor, doc = ed && handles(ed.document) ? ed.document : undefined;
-	const folder = folderOf(doc), file = folder && path.join(folder, 'bombus.toml');
+	const folder = folderOf(doc), key = `style:${folder}`;
 	let html;
 	try { html = stylePage(); } catch (e) { vscode.window.showErrorMessage(`Bombus: ${e.message}`); return; }
-	const open = { type: 'open', name: '', text: '', toml: '', dialect: 'tsql', template: false };
+	const open = { type: 'open', text: '', toml: '', examples: [], history: '', dialect: 'tsql', template: false };
 	if (doc) {
 		const mode = await modeFor(doc), text = doc.getText();
 		open.dialect = mode[mode.indexOf('--dialect') + 1], open.template = mode.includes('-t');
-		if (text.trim() && text.length <= 1e6) open.name = path.basename(doc.uri.fsPath || 'Example'), open.text = text;
+		if (text.trim() && text.length <= 1e6) open.text = text;
 	}
-	try { if (file && inside(file, folder) && fs.statSync(file).size <= 65536) open.toml = fs.readFileSync(file, 'utf8'); } catch { /* there is none */ }
+	let seen;
+	const load = () => {
+		if (!folder) return open;
+		seen = styleOnDisk(folder);
+		return { ...open, toml: seen.toml, examples: [...seen.examples].map(([name, text]) => ({ name, text })), history: state.get(key) || '' };
+	};
 	if (panel) panel.dispose();
 	const own = panel = vscode.window.createWebviewPanel('bombus.style', 'Bombus style', vscode.ViewColumn.Active, { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [] });
 	own.onDidDispose(() => { if (panel === own) panel = undefined; });
 	own.webview.onDidReceiveMessage(async m => {
-		if (m && m.type === 'ready') own.webview.postMessage(open);
-		else if (m && m.type === 'save' && typeof m.toml === 'string' && m.toml.length <= 65536) {
-			if (folder) await save({ getText: () => m.toml }, folder); else await openText(m.toml);
+		if (!m) return;
+		if (m.type === 'ready') own.webview.postMessage(load());
+		else if (m.type === 'history' && typeof m.json === 'string' && m.json.length <= 1e6) { if (folder) await state.update(key, m.json); }
+		else if (m.type === 'save' && typeof m.toml === 'string' && m.toml.length <= 65536) {
+			if (!folder) { await openText(m.toml); return; }
+			if (!Array.isArray(m.examples) || m.examples.length > MAX_FILES || !m.examples.every(e => e && EXAMPLE.test(e.name) && typeof e.text === 'string' && e.text.length <= 1e6)) { vscode.window.showErrorMessage(`Bombus: these examples cannot be saved (at most ${MAX_FILES}, named *.sql, 1 MB each)`); return; }
+			const r = await saveStyle(folder, seen, m);
+			if (r === 'load') own.webview.postMessage({ ...load(), text: '' });
+			else if (r) {
+				seen = r;
+				own.webview.postMessage({ type: 'saved', version: m.version });
+				if (await vscode.window.showInformationMessage(`Bombus: saved ${r.name}${r.examples.size ? ` and ${plural(r.examples.size, 'example')}` : ''}.`, `Open ${r.name}`) === `Open ${r.name}`) await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(folder, r.name))));
+			}
 		}
 	});
 	own.webview.html = html;

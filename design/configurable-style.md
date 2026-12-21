@@ -47,12 +47,41 @@ other files that come out the same in the derived style as in the hidden one:
 Counting findings is not enough for the options with a value that allows everything (`keep`): it never has a
 finding. Those take the strict value when the places against it are at most a fifth of those for it.
 
+### Refining it: easy to get right, hard to ruin
+
+The style page (`editors/web/playground.html`; in VS Code **Bombus: Configure Style**) never changes the style from
+a pasted text by itself. The text is shown against the style there is, with the settings it asks for, old value and
+new; taking them is a separate step, and the text stays as a test. What a user may count on, in every order of
+pasting, updating, tweaking, undoing, going back, reloading and saving, and what keeps it so:
+
+| What holds | What would break it | What keeps it so |
+|---|---|---|
+| The offered button breaks no example that was right | An example in another style, or with a slip in it | A change that lays out an earlier example differently is not ticked, and names the example. One that contradicts them in several settings has nothing ticked |
+| It stops no setting from being checked | With `keep` every example "agrees", so a mixed one would switch a setting off for good | A change to `keep` is tried last and not ticked; a setting that is at `keep` while the examples agree is pointed out |
+| Examples that agree with each other all come out right, in any order | A new text alone allows several values, and one of them breaks an earlier example | All examples are derived from together first, the new one alone only for what is left |
+| A change is no larger than the text needs | Guesses that come along | Each setting goes back to its old value where that costs nothing |
+| Every state can be had again | Undo that forgets what came after going back | Going back adds to the history instead of cutting it; undo gives back the text too; the last state in which every example was right has a button |
+| A pasted text is there until it is discarded | Looking at another example, or a reload | Drafts are kept by example, and stored |
+| Saving replaces nothing unseen | A `git pull` while the page is open; a text that waits in the box | The files are compared with what the page read, and it asks; a waiting text is pointed out before the save |
+
+`playground.walk.cjs` checks these on the real page with random sequences (all but the last, which `test.js` of
+the extension and `playground.test.cjs` check). It found one: over the only example, a mixed text counted as a first one.
+
+How fast it gets there: a hidden style of 8 to 17 random options, its examples pasted one by one, always taking what
+the page offers; the lines of 19 other files that come out right (7 styles a row, not the same 7 in the second):
+
+| Examples pasted | 0 | 1 | 2 | 3 | 6 |
+|---|---|---|---|---|---|
+| clean | 78.5% | 93.8% | 98.0% | 99.7% | 99.7% |
+| half of the later ones with a slip in a line | 75.9% | 96.4% | 98.5% | 99.2% | 100.0% |
+| the fourth in somebody else's style | 78.5% | 93.8% | 98.0% | 99.7% | 99.7% |
+
 ### Differences
 
 | Design | Built |
 |---|---|
-| B.2: a short list; structure only through presets | More options, because examples show such styles and a derived style has to be able to say them: `comma`, `joins.on`, `align.conditions`, `align.join-conditions`, `align.join-on`, `align.nested-join`, `align.routine-parameters`, `align.declare`, `align.set`, `align.leading-comma`, `lists.first-item`. All but `comma`, `lists.first-item` and `joins.on` are advanced. |
-| B.2, A.3 row 31, D.6 step 6: `comma = "leading"` and `conditions = "indent"` are reserved and rejected | Both exist (the second as `align.conditions = "indent"`, beside `"right"` and `"under"`). The verdict for a leading comma is `V_LEAD`; the comma is the anchor of its item's line (`bm_lead_comma`). |
+| B.2: a short list; structure only through presets | More options, because examples show such styles and a derived style has to be able to say them: `comma`, `joins.on`, `align.conditions`, `align.join-conditions`, `align.join-on`, `align.nested-join`, `align.routine-parameters`, `align.declare`, `align.set`, `align.leading-comma`, `lists.first-item`, `clauses.where`, `clauses.set`, `align.join`, `align.comma-space`, `align.ctes`, `align.values`, `blank-lines.in-queries`. All but `comma`, `lists.first-item` and `joins.on` are advanced. |
+| B.2, A.3 row 31, D.6 step 6: `comma = "leading"` and `conditions = "indent"` are reserved and rejected | Both exist (the second as `align.conditions = "indent"`, beside `"right"`, `"under"` and `"operand"`). The verdict for a leading comma is `V_LEAD`; the comma is the anchor of its item's line (`bm_lead_comma`). |
 | A.4: a second preset, `block` | Not built. The `align.*` options say what it would have said. One preset, `bombus`. |
 | A.4: alignment columns are fixed | Options of 0 to 12 columns, kept apart from `indent.width`: they do not scale with it. |
 | `lint.long.limit`, and `lint.long` as a severity or a table | `lint.long-limit`, so that `lint.long` is always a severity and no key is both a value and a table. `lint.long.level` does not exist. |

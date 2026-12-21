@@ -48,21 +48,33 @@
 		"align": {
 			"type": "object", "additionalProperties": false,
 			"properties": {
-				"conditions": { "description": "and/or starting a line: right-aligned with its where/having/when, one indent in from that line, or under that word", "enum": ["right", "indent", "under"], "default": "right" },
-				"join-conditions": { "description": "and/or of a join's on starting a line, as align.conditions", "enum": ["right", "indent", "under"], "default": "right" },
+				"conditions": { "description": "and/or starting a line: right-aligned with its where/having/when, one indent in from that line, under that word, or under the first condition", "enum": ["right", "indent", "under", "operand"], "default": "right" },
+				"join-conditions": { "description": "and/or of a join's on starting a line, as align.conditions", "enum": ["right", "indent", "under", "operand"], "default": "right" },
+				"join": { "description": "the columns a join is indented from its from", "type": ["integer", "string"], "minimum": 0, "maximum": 12, "pattern": "^(0|[1-9][0-9]*)$", "default": 0 },
 				"join-on": { "description": "the columns an on starting a line is indented from its join", "type": ["integer", "string"], "minimum": 0, "maximum": 12, "pattern": "^(0|[1-9][0-9]*)$", "default": 2 },
 				"nested-join": { "description": "the columns a nested join is indented from its outer join", "type": ["integer", "string"], "minimum": 0, "maximum": 12, "pattern": "^(0|[1-9][0-9]*)$", "default": 5 },
 				"routine-parameters": { "description": "the columns a parameter is indented from its create", "type": ["integer", "string"], "minimum": 0, "maximum": 12, "pattern": "^(0|[1-9][0-9]*)$", "default": 3 },
 				"declare": { "description": "the columns the variables after the first are indented from their declare", "type": ["integer", "string"], "minimum": 0, "maximum": 12, "pattern": "^(0|[1-9][0-9]*)$", "default": 8 },
 				"set": { "description": "the columns the assignments after the first are indented from their set", "type": ["integer", "string"], "minimum": 0, "maximum": 12, "pattern": "^(0|[1-9][0-9]*)$", "default": 4 },
-				"leading-comma": { "description": "with comma = leading: the comma left of the items' column, or at it", "enum": ["hang", "item"], "default": "hang" }
+				"leading-comma": { "description": "with comma = leading: the comma left of the items' column, or at it", "enum": ["hang", "item"], "default": "hang" },
+				"comma-space": { "description": "after a comma that starts a line: a space, or none", "enum": ["space", "none"], "default": "space" },
+				"ctes": { "description": "the ctes after the first: under the first, or under their with", "enum": ["first", "with"], "default": "first" },
+				"values": { "description": "the rows after the first of a values with its first row on its line: under the insert, or under the first row", "enum": ["insert", "first"], "default": "insert" }
+			}
+		},
+		"clauses": {
+			"type": "object", "additionalProperties": false,
+			"properties": {
+				"where": { "description": "in a query over more lines: the first condition on the line of its where or having, or that word alone on its line", "enum": ["same-line", "own-line"], "default": "same-line" },
+				"set": { "description": "in a list of assignments over more lines: the first on the line of its set, or set alone on its line", "enum": ["same-line", "own-line"], "default": "same-line" }
 			}
 		},
 		"blank-lines": {
 			"type": "object", "additionalProperties": false,
 			"properties": {
 				"max": { "description": "the blank lines that may stand in a row", "type": ["integer", "string"], "minimum": 1, "maximum": 3, "pattern": "^(0|[1-9][0-9]*)$", "default": 1 },
-				"in-blocks": { "description": "blank lines after begin and before end", "enum": ["remove", "keep"], "default": "remove" }
+				"in-blocks": { "description": "blank lines after begin and before end", "enum": ["remove", "keep"], "default": "remove" },
+				"in-queries": { "description": "blank lines inside a query (around a top-level union they always stay)", "enum": ["remove", "keep"], "default": "remove" }
 			}
 		},
 		"end-of-line": { "description": "the line end: that of the text's first line, LF or CRLF", "enum": ["keep", "lf", "crlf"], "default": "keep" },
@@ -141,21 +153,33 @@
 					"align": {
 						"type": "object", "additionalProperties": false,
 						"properties": {
-							"conditions": { "description": "and/or starting a line: right-aligned with its where/having/when, one indent in from that line, or under that word", "enum": ["right", "indent", "under"], "default": "right" },
-							"join-conditions": { "description": "and/or of a join's on starting a line, as align.conditions", "enum": ["right", "indent", "under"], "default": "right" },
+							"conditions": { "description": "and/or starting a line: right-aligned with its where/having/when, one indent in from that line, under that word, or under the first condition", "enum": ["right", "indent", "under", "operand"], "default": "right" },
+							"join-conditions": { "description": "and/or of a join's on starting a line, as align.conditions", "enum": ["right", "indent", "under", "operand"], "default": "right" },
+							"join": { "description": "the columns a join is indented from its from", "type": ["integer", "string"], "minimum": 0, "maximum": 12, "pattern": "^(0|[1-9][0-9]*)$", "default": 0 },
 							"join-on": { "description": "the columns an on starting a line is indented from its join", "type": ["integer", "string"], "minimum": 0, "maximum": 12, "pattern": "^(0|[1-9][0-9]*)$", "default": 2 },
 							"nested-join": { "description": "the columns a nested join is indented from its outer join", "type": ["integer", "string"], "minimum": 0, "maximum": 12, "pattern": "^(0|[1-9][0-9]*)$", "default": 5 },
 							"routine-parameters": { "description": "the columns a parameter is indented from its create", "type": ["integer", "string"], "minimum": 0, "maximum": 12, "pattern": "^(0|[1-9][0-9]*)$", "default": 3 },
 							"declare": { "description": "the columns the variables after the first are indented from their declare", "type": ["integer", "string"], "minimum": 0, "maximum": 12, "pattern": "^(0|[1-9][0-9]*)$", "default": 8 },
 							"set": { "description": "the columns the assignments after the first are indented from their set", "type": ["integer", "string"], "minimum": 0, "maximum": 12, "pattern": "^(0|[1-9][0-9]*)$", "default": 4 },
-							"leading-comma": { "description": "with comma = leading: the comma left of the items' column, or at it", "enum": ["hang", "item"], "default": "hang" }
+							"leading-comma": { "description": "with comma = leading: the comma left of the items' column, or at it", "enum": ["hang", "item"], "default": "hang" },
+							"comma-space": { "description": "after a comma that starts a line: a space, or none", "enum": ["space", "none"], "default": "space" },
+							"ctes": { "description": "the ctes after the first: under the first, or under their with", "enum": ["first", "with"], "default": "first" },
+							"values": { "description": "the rows after the first of a values with its first row on its line: under the insert, or under the first row", "enum": ["insert", "first"], "default": "insert" }
+						}
+					},
+					"clauses": {
+						"type": "object", "additionalProperties": false,
+						"properties": {
+							"where": { "description": "in a query over more lines: the first condition on the line of its where or having, or that word alone on its line", "enum": ["same-line", "own-line"], "default": "same-line" },
+							"set": { "description": "in a list of assignments over more lines: the first on the line of its set, or set alone on its line", "enum": ["same-line", "own-line"], "default": "same-line" }
 						}
 					},
 					"blank-lines": {
 						"type": "object", "additionalProperties": false,
 						"properties": {
 							"max": { "description": "the blank lines that may stand in a row", "type": ["integer", "string"], "minimum": 1, "maximum": 3, "pattern": "^(0|[1-9][0-9]*)$", "default": 1 },
-							"in-blocks": { "description": "blank lines after begin and before end", "enum": ["remove", "keep"], "default": "remove" }
+							"in-blocks": { "description": "blank lines after begin and before end", "enum": ["remove", "keep"], "default": "remove" },
+							"in-queries": { "description": "blank lines inside a query (around a top-level union they always stay)", "enum": ["remove", "keep"], "default": "remove" }
 						}
 					},
 					"end-of-line": { "description": "the line end: that of the text's first line, LF or CRLF", "enum": ["keep", "lf", "crlf"], "default": "keep" },

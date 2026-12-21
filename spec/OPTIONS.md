@@ -675,9 +675,9 @@ from t
 
 ### align.conditions
 
-And/or starting a line: right-aligned with its where/having/when, one indent in from that line, or under that word.
+And/or starting a line: right-aligned with its where/having/when, one indent in from that line, under that word, or under the first condition.
 
-Values: `"right"`, `"indent"`, `"under"`. Default: `"right"`.
+Values: `"right"`, `"indent"`, `"under"`, `"operand"`. Default: `"right"`.
 
 `align.conditions = "right"` (the default):
 
@@ -713,7 +713,7 @@ or c = 3
 
 And/or of a join's on starting a line, as align.conditions.
 
-Values: `"right"`, `"indent"`, `"under"`. Default: `"right"`.
+Values: `"right"`, `"indent"`, `"under"`, `"operand"`. Default: `"right"`.
 
 `align.join-conditions = "right"` (the default):
 
@@ -743,6 +743,82 @@ from t
 join u
   on u.a = t.a
   and u.b = 1
+```
+
+### clauses.where
+
+In a query over more lines: the first condition on the line of its where or having, or that word alone on its line.
+
+Values: `"same-line"`, `"own-line"`. Default: `"same-line"`.
+
+With `align.conditions = "operand"`:
+
+`clauses.where = "same-line"` (the default):
+
+```sql
+select a
+from t
+where a = 1
+      and b = 2
+```
+
+`clauses.where = "own-line"`:
+
+```sql
+select a
+from t
+where
+    a = 1
+    and b = 2
+```
+
+### clauses.set
+
+In a list of assignments over more lines: the first on the line of its set, or set alone on its line.
+
+Values: `"same-line"`, `"own-line"`. Default: `"same-line"`.
+
+`clauses.set = "same-line"` (the default):
+
+```sql
+update t
+set a = 1,
+    b = 2
+where c = 3
+```
+
+`clauses.set = "own-line"`:
+
+```sql
+update t
+set
+    a = 1,
+    b = 2
+where c = 3
+```
+
+### align.join
+
+The columns a join is indented from its from.
+
+Values: `0` to `12`. Default: `0`.
+
+`align.join = 0` (the default):
+
+```sql
+select a
+from t
+join u
+  on u.a = t.a
+```
+
+`align.join = 4`:
+
+```sql
+select a
+from t
+    join u
+      on u.a = t.a
 ```
 
 ### align.join-on
@@ -899,6 +975,86 @@ select
 from t
 ```
 
+### align.comma-space
+
+After a comma that starts a line: a space, or none.
+
+Values: `"space"`, `"none"`. Default: `"space"`.
+
+With `comma = "leading"`:
+
+`align.comma-space = "space"` (the default):
+
+```sql
+select
+    a
+  , b
+from t
+```
+
+`align.comma-space = "none"`:
+
+```sql
+select
+    a
+   ,b
+from t
+```
+
+### align.ctes
+
+The ctes after the first: under the first, or under their with.
+
+Values: `"first"`, `"with"`. Default: `"first"`.
+
+`align.ctes = "first"` (the default):
+
+```sql
+with a as (
+    select 1 as x
+),
+     b as (
+         select 2 as x
+     )
+select *
+from a, b
+```
+
+`align.ctes = "with"`:
+
+```sql
+with a as (
+    select 1 as x
+),
+b as (
+    select 2 as x
+)
+select *
+from a, b
+```
+
+### align.values
+
+The rows after the first of a values with its first row on its line: under the insert, or under the first row.
+
+Values: `"insert"`, `"first"`. Default: `"insert"`.
+
+`align.values = "insert"` (the default):
+
+```sql
+insert into t (a, b)
+values (1, 2),
+(3, 4)
+```
+
+`align.values = "first"`:
+
+```sql
+insert into t (a, b)
+values (1, 2),
+       (3, 4)
+```
+
 ### blank-lines.max
 
 The blank lines that may stand in a row.
@@ -944,6 +1100,29 @@ begin
     select 1
 
 end
+```
+
+### blank-lines.in-queries
+
+Blank lines inside a query (around a top-level union they always stay).
+
+Values: `"remove"`, `"keep"`. Default: `"remove"`.
+
+`blank-lines.in-queries = "remove"` (the default):
+
+```sql
+select a
+from t
+where a = 1
+```
+
+`blank-lines.in-queries = "keep"`:
+
+```sql
+select a
+from t
+
+where a = 1
 ```
 
 ### end-of-line
@@ -1166,6 +1345,9 @@ where b = 1
 | a part of a when's action: one indent under its when | 4 | `indent.width` |
 | an exec parameter: one indent under its exec | 4 | `indent.width` |
 | on: indented under its join | 2 | `align.join-on` |
+| a join: indented under its from | 0 | `(null)` |
+| the first condition after a where or having alone: one indent in | 4 | `indent.width` |
+| an assignment after a set alone: one indent under the set | 4 | `indent.width` |
 | a nested join: indented under its outer join | 5 | `align.nested-join` |
 | a routine parameter: indented under its create | 3 | `align.routine-parameters` |
 | a declared variable after the first: indented under declare | 8 | `align.declare` |

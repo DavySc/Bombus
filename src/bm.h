@@ -18,7 +18,7 @@ enum {
 #undef DELTA
 	D_COUNT
 };
-enum { DF_UNIT, DF_ON, DF_NESTED, DF_PARAM, DF_DECL, DF_SETL };
+enum { DF_UNIT, DF_JOIN, DF_ON, DF_NESTED, DF_PARAM, DF_DECL, DF_SETL };
 typedef struct { int8_t cols; uint8_t follows; const char *text, *other; } BmDelta;   /* the finding's text at cols, at others */
 extern const BmDelta bm_deltas[D_COUNT];
 enum { WC_NONE = -1, WC_KEYWORD, WC_FUNCTION, WC_TYPE, WC_COUNT };   /* the classes of words the style gives a case */
@@ -28,10 +28,12 @@ typedef struct {
 	uint8_t tabs, unit, tabw;         /* indent with tabs; the columns of an indent, of a tab */
 	uint8_t eol, final_newline;       /* BMS_EOL_*; 1: the text ends with a line break */
 	uint8_t casing[WC_COUNT];         /* BMS_LOWER, BMS_UPPER, BMS_AS_WRITTEN */
-	uint8_t lead, hang;               /* leading commas; how many columns left of the item they start */
+	uint8_t lead, hang, comma_w;      /* leading commas; how many columns left of the item they start; the columns of one and its gap */
+	uint8_t where_alone, set_alone;   /* a where or having, a set alone on its line */
+	uint8_t ctes_with, rows_first;    /* later ctes under with; later values rows under the first */
 	uint8_t on_join, then;            /* on on its join's line; BMS_THEN_* */
 	uint8_t cond, cond_on;            /* BMS_COND_*: the and/or of a where, having or when; of an on */
-	uint8_t max_blank, blank_in_blocks;
+	uint8_t max_blank, blank_in_blocks, blank_in_queries;
 	uint8_t first_on_line;            /* a vertical list's first item on its keyword's line */
 	uint8_t infer;                    /* infer.c is asking: see there */
 	uint8_t vertical[BMS_L_EXEC + 1]; /* by BMS_L_*: 1: a list of two or more is always vertical; 2 (infer.c): report those that are */
