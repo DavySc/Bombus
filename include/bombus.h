@@ -30,12 +30,12 @@ enum {
 	/* layout: the formatter changes these */
 	BM_WHITESPACE,     /* a tab, whitespace at the end of a line */
 	BM_SPACE,          /* the gap between two tokens on a line */
-	BM_CASE,           /* a keyword, built-in function or type not in lowercase */
+	BM_CASE,           /* a keyword, built-in function or type not in the case of the style (lowercase) */
 	BM_BLANK,          /* a blank line where none may be, or more than one in a row */
 	BM_INDENT,         /* a line starting at the wrong column */
 	BM_BREAK,          /* a line break missing or one too many */
 	/* lint: only the author can change these */
-	BM_LONG,           /* a line over 150 characters */
+	BM_LONG,           /* a line over the limit (150 columns) */
 	BM_CAPS,           /* capitals in an identifier */
 	BM_OR,             /* an OR without brackets of its own */
 	BM_DECLARE,        /* a DECLARE right after a DECLARE */
@@ -74,7 +74,52 @@ enum { BM_TSQL = 0, BM_DB2 = 1, BM_PG = 2 };
 
 /* Everything a call can be told.  Start from BM_OPTIONS_INIT (all defaults) and set what you need;
    a NULL BmOptions pointer is the defaults too.  Fields after `size` that a caller built against an
-   older header does not have are read as 0: the default. */
+   older header does not have are read as 0: the default.  A field of a newer header that this library does
+   not know must be 0 (else BM_EINVAL): a request is never ignored.  The same goes for BmStyle. */
+/* The style, for a caller that wants another than the Bombus style.  Start from BM_STYLE_INIT and set what
+   you want to change: 0 in any field is the preset's value, so the zero style is the Bombus style of
+   spec/RULES.md.  The fields are also options by name (bm_style_set, bm_option_info), which is how a host
+   reads them from a file or a settings store; their meaning is in the option's doc.  Whatever the style, the
+   guarantee of bm_format holds: a style is never a reason to change a token. */
+enum { BMS_PRESET_BOMBUS = 1 };
+enum { BMS_SPACES = 1, BMS_TABS = 2 };                                       /* indent_style */
+enum { BMS_LOWER = 1, BMS_UPPER = 2, BMS_AS_WRITTEN = 3 };                   /* keyword_case, function_case, type_case */
+enum { BMS_COMMA_TRAILING = 1, BMS_COMMA_LEADING = 2 };                      /* comma */
+enum { BMS_HANG = 1, BMS_AT_ITEM = 2 };                                      /* leading_comma */
+enum { BMS_LIST_KEEP = 1, BMS_LIST_VERTICAL = 2 };                           /* list_form[] */
+enum { BMS_L_SELECT, BMS_L_GROUP_BY, BMS_L_ORDER_BY, BMS_L_DECLARE, BMS_L_SET, BMS_L_EXEC,
+       BMS_L_SLOTS = 12 };                                                   /* list_form's index, with room to grow */
+enum { BMS_ON_OWN_LINE = 1, BMS_ON_JOIN_LINE = 2 };                          /* join_on */
+enum { BMS_THEN_KEEP = 1, BMS_THEN_OWN_LINE = 2, BMS_THEN_WHEN_LINE = 3 };   /* case_then */
+enum { BMS_COND_RIGHT = 1, BMS_COND_INDENT = 2, BMS_COND_UNDER = 3 };        /* conditions */
+enum { BMS_BLANK_REMOVE = 1, BMS_BLANK_KEEP = 2 };                           /* blank_in_blocks */
+enum { BMS_EOL_KEEP = 1, BMS_EOL_LF = 2, BMS_EOL_CRLF = 3 };                 /* eol */
+enum { BMS_FINAL_KEEP = 1, BMS_FINAL_ALWAYS = 2 };                           /* final_newline */
+enum { BMS_OFF = 1, BMS_INFO = 2, BMS_WARNING = 3, BMS_ERROR = 4 };          /* severity[] */
+enum { BMS_RULE_SLOTS = 48 };
+typedef struct {
+	size_t size;                    /* sizeof(BmStyle): BM_STYLE_INIT sets it */
+	unsigned char preset;           /* BMS_PRESET_* */
+	unsigned char indent_style;     /* BMS_SPACES, BMS_TABS */
+	unsigned char indent_width;     /* 1 to 8 */
+	unsigned char keyword_case, function_case, type_case;   /* BMS_LOWER, BMS_UPPER, BMS_AS_WRITTEN */
+	unsigned char comma;            /* BMS_COMMA_* */
+	unsigned char leading_comma;    /* BMS_HANG, BMS_AT_ITEM */
+	unsigned char join_on;          /* BMS_ON_* */
+	unsigned char case_then;        /* BMS_THEN_* */
+	unsigned char conditions;       /* BMS_COND_* */
+	unsigned char align_on, align_nested, align_params, align_declare, align_set;   /* 1 + the columns (0 to 12) */
+	unsigned char max_blank_lines;  /* 1 to 3 */
+	unsigned char blank_in_blocks;  /* BMS_BLANK_* */
+	unsigned char eol;              /* BMS_EOL_* */
+	unsigned char final_newline;    /* BMS_FINAL_* */
+	unsigned char list_form[BMS_L_SLOTS];     /* by BMS_L_*: BMS_LIST_* */
+	unsigned char severity[BMS_RULE_SLOTS];   /* by BM_* rule: BMS_OFF to BMS_ERROR (a layout rule: not BMS_OFF) */
+	unsigned short long_line;       /* 40 to 10000 columns */
+	unsigned short tsql_target;     /* 2016, 2017, 2019, 2022, 2025; 0: by BmOptions.today */
+} BmStyle;
+#define BM_STYLE_INIT { .size = sizeof(BmStyle) }
+
 typedef struct {
 	size_t size;             /* sizeof(BmOptions): BM_OPTIONS_INIT sets it */
 	unsigned flags;          /* BM_TEMPLATE, BM_UNVERIFIED */
@@ -83,13 +128,51 @@ typedef struct {
 	unsigned max_nesting;    /* statements nested deeper are kept as written (rule BM_DEPTH); 0: 400, at most 5000.
 	                            The parser recurses: about 0.5 KB of stack per level, so 400 needs about 256 KB */
 	unsigned max_expansion;  /* a result more than this many times the text (plus 64 KB) is kept as written; 0: 16 */
-	unsigned tab_width;      /* the columns a tab advances to the next multiple of; 0: 4, at most 16 */
+	unsigned tab_width;      /* the columns a tab advances to the next multiple of; 0: 4 (the indent width when the style
+	                            indents with tabs, which is then the only other value allowed), at most 16 */
 	BmAlloc alloc;           /* NULL realloc: the C library's */
 	int (*cancel)(void *ctx);/* polled between statements and between layout rounds: nonzero stops the call with
 	                            BM_ECANCELED.  NULL: never */
 	void *cancel_ctx;
+	const BmStyle *style;    /* read during the call; NULL: the Bombus style */
 } BmOptions;
 #define BM_OPTIONS_INIT { .size = sizeof(BmOptions) }
+
+/* why a call returns BM_EINVAL: the option's name ("indent.width", or a field of BmOptions) and what is wrong
+   with it, both static text */
+typedef struct { const char *key, *why; } BmOptionsError;
+/* BM_OK, or BM_EINVAL with *err filled in (err may be NULL).  Every function here refuses the options this one refuses. */
+BM_API int bm_options_check(const BmOptions *opt, BmOptionsError *err);
+
+/* The style's options by name.  The library is the one place that knows the names, values and ranges. */
+enum { BM_KIND_ENUM, BM_KIND_INT };
+typedef struct {
+	const char *key;            /* "indent.width" */
+	const char *doc;
+	int kind;                   /* BM_KIND_* */
+	const char *const *values;  /* an enum's values, NULL-terminated; an int: NULL */
+	int min, max;               /* an int's range */
+	const char *preset;         /* its value in the bombus preset, as text */
+	int layout;                 /* 1: it changes the formatted text; 0: only the findings */
+	int advanced;               /* 1: a detail of the look: for tweaking, or for bm_infer to find */
+} BmOptionInfo;
+BM_API size_t bm_option_count(void);
+BM_API int bm_option_info(size_t i, BmOptionInfo *info);   /* BM_EINVAL past the last */
+/* sets the option named key to value ("upper", "2"); BM_EINVAL (*why says why, static text; may be NULL)
+   when there is no such option or value, and *s is unchanged */
+BM_API int bm_style_set(BmStyle *s, const char *key, const char *value, const char **why);
+/* the value option i has under opt, defaults filled in, NUL-terminated in buf (at most n bytes); BM_EINVAL
+   when the options are not valid */
+BM_API int bm_style_get(const BmOptions *opt, size_t i, char *buf, size_t n);
+/* a number for the style under opt: the same number, the same formatting and findings (0: not valid) */
+BM_API unsigned long long bm_style_id(const BmOptions *opt);
+/* the severity of a rule's findings under opt: BMS_INFO, BMS_WARNING, BMS_ERROR, or BMS_OFF: never reported */
+BM_API int bm_rule_severity(const BmOptions *opt, int rule);
+/* what a rule is about, for a person */
+BM_API const char *bm_rule_doc(int rule);
+/* Formats a built-in text that uses the constructs of opt's dialect: BM_OK when the style lays all of it out,
+   1 when a statement was kept as written (a style the library cannot hold to: a bug), else an error. */
+BM_API int bm_style_selftest(const BmOptions *opt);
 
 /* "0.5.4": the library's version */
 BM_API const char *bm_version(void);
@@ -100,7 +183,7 @@ typedef struct {
 	const char *msg;   /* static text: what is wrong (for indent: the rule that places the line) */
 	const char *fix;   /* static text: what to do about it, or NULL */
 	int want, have;    /* indent: the columns the line should start at and starts at;
-	                      long: 150 and the line's length; else -1 */
+	                      long: the limit and the line's length; else -1 */
 } BmFinding;
 
 /* Parse statistics of a text, for measuring the parser on a set of texts:

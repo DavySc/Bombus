@@ -6,24 +6,39 @@
 #include <stdint.h>
 #include "bombus.h"
 
-/* the option bits of the internals (Bm.opts), and the conversion the tools and tests use */
+/* the option bits of the internals (Bm.opts), and the conversion the tools and tests use (tools/opts.h) */
 enum { BM_OPT_TEMPLATE = 1, BM_OPT_DB2 = 0x10, BM_OPT_PG = 0x20, BM_OPT_DIALECT = 0x30, BM_OPT_UNVERIFIED = 0x100 };
 BmOptions bm_options_from_bits(unsigned bits);
-/* for the tools and tests, which pass the option bits: a pointer to options made from them (the last 16 stay valid) */
-static inline const BmOptions *bm_opts_ring(unsigned bits, long today, const BmAlloc *al)
-{
-	static BmOptions ring[16];
-	static unsigned next;
-	BmOptions *o = &ring[next++ & 15];
-	*o = bm_options_from_bits(bits);
-	o->today = today;
-	if (al) o->alloc = *al;
-	return o;
-}
-#define OPT(bits) bm_opts_ring((bits), 0, NULL)
-#define OPTA(bits, al) bm_opts_ring((bits), 0, (al))
-#define OPTT(bits, today) bm_opts_ring((bits), (today), NULL)
-#define OPTTA(bits, today, al) bm_opts_ring((bits), (today), (al))
+
+/* ---- the style ---- */
+/* the indentation offsets of rel.c, by slot (rules.def) */
+enum {
+#define DELTA(slot, cols, follows, text, other) slot,
+#include "rules.def"
+#undef DELTA
+	D_COUNT
+};
+enum { DF_UNIT, DF_ON, DF_NESTED, DF_PARAM, DF_DECL, DF_SETL };
+typedef struct { int8_t cols; uint8_t follows; const char *text, *other; } BmDelta;   /* the finding's text at cols, at others */
+extern const BmDelta bm_deltas[D_COUNT];
+enum { WC_NONE = -1, WC_KEYWORD, WC_FUNCTION, WC_TYPE, WC_COUNT };   /* the classes of words the style gives a case */
+/* the options of a call, resolved once (style.c): what the printer, the checker and the verifier read, so they
+   cannot read it differently */
+typedef struct {
+	uint8_t tabs, unit, tabw;         /* indent with tabs; the columns of an indent, of a tab */
+	uint8_t eol, final_newline;       /* BMS_EOL_*; 1: the text ends with a line break */
+	uint8_t casing[WC_COUNT];         /* BMS_LOWER, BMS_UPPER, BMS_AS_WRITTEN */
+	uint8_t lead, hang;               /* leading commas; how many columns left of the item they start */
+	uint8_t on_join, then, cond;      /* on on its join's line; BMS_THEN_*; BMS_COND_* */
+	uint8_t max_blank, blank_in_blocks;
+	uint8_t vertical[BMS_L_EXEC + 1]; /* by BMS_L_*: a list of two or more is always vertical */
+	int8_t delta[D_COUNT];
+	uint8_t sev[BM_RULE_COUNT];       /* BMS_OFF .. BMS_ERROR */
+	uint16_t long_limit, target;
+} Style;
+/* the caller's options as this library's struct, defaults not filled in; the style they ask for.  BM_OK or BM_EINVAL */
+int bm_read_options(const BmOptions *from, BmOptions *o, BmOptionsError *err);
+int bm_style_resolve(const BmOptions *o, Style *st, BmOptionsError *err);
 
 /* ---- tokens ---- */
 enum {
@@ -97,13 +112,14 @@ typedef struct {
 	int oom;
 	unsigned opts;     /* BM_OPT_*: from BmOptions.flags and .dialect */
 	long today;         /* YYYYMMDD the version lint judges by; 0: the system clock (bm_today) */
-	int maxdepth;      /* BmOptions.max_nesting, max_expansion, tab_width, with the defaults filled in */
-	unsigned maxexp, tab;
+	int maxdepth;      /* BmOptions.max_nesting, max_expansion, with the defaults filled in */
+	unsigned maxexp;
+	Style st;
 	int (*cancel)(void *ctx);
 	void *cancel_ctx;
 	unsigned polls;    /* statements parsed, for polling cancel every 64th */
 	int bad, toobig, canceled;   /* why a call stopped: invalid options, a text of 4 GiB, BmOptions.cancel */
-	const char *eol;       /* the line break to write (LF or CRLF), or NULL: that of the first line break in the text */
+	const char *eol;       /* the line break to write (LF or CRLF; the style's, or a larger text's), or NULL: that of the first line break in the text */
 	const uint8_t *keep;   /* per token, or NULL: kept as written (a statement the formatter gave up on) */
 } Bm;
 
@@ -114,7 +130,7 @@ void bm_finding(Bm *m, size_t at, int rule, const char *msg);
 /* a finding with a fix and numbers (BmFinding) */
 void bm_finding_fix(Bm *m, size_t at, int rule, const char *msg, const char *fix, int want, int have);
 /* bm.c: lexes and parses src into m (for tools and tests); bm_close frees it */
-int bm_open(Bm *m, const char *src, size_t len, const BmAlloc *al, unsigned opts);
+int bm_open(Bm *m, const char *src, size_t len, const BmOptions *opt);
 void bm_close(Bm *m);
 
 /* lex.c */
@@ -131,6 +147,8 @@ int bm_reserved_in(int k, unsigned dialect);
 /* builtins.c: SQL Server's built-in function and type names, any case */
 int bm_builtin_function(const char *s, size_t n);
 int bm_builtin_type(const char *s, size_t n);
+int bm_builtin_variable(const char *s, size_t n);   /* @@rowcount, .. */
+int bm_context_word(const char *s, size_t n);       /* a keyword only by its place, not in the word table: rows, preceding, .. */
 int bm_known_in(int k, unsigned dialect);
 int bm_builtin_type_in(const char *s, size_t n, unsigned dialect);   /* and the dialect's own (opts & BM_OPT_DIALECT) */
 int bm_builtins_sorted(void);
@@ -185,7 +203,7 @@ void bm_relations_free(Bm *m, Rel *r);
 const char *bm_rel_why(const Rel *r, size_t t);   /* the message of token t's relation, or NULL */
 int32_t bm_rel_col(const Bm *m, const Rel *r, const uint8_t *brk, const int32_t *col, size_t t);
 int bm_is_stmt(int kind);
-/* tok.c: the width model: tabs go to the next multiple of Bm.tab, wide characters take 2 columns, combining 0 */
+/* tok.c: the width model: tabs go to the next multiple of Style.tabw, wide characters take 2 columns, combining 0 */
 uint32_t bm_col_step(const char *s, size_t avail, size_t *len, uint32_t col, unsigned tab);
 uint32_t bm_col_after(const char *s, size_t n, uint32_t col, unsigned tab);
 /* the file's line end: 1 CRLF, 0 LF (the first line break between tokens decides); *lone: the offset+1 of a CR that is no part of a CRLF between tokens, else 0 */
@@ -204,6 +222,17 @@ size_t bm_proc_closer(const Bm *m, size_t i);
    rule of token i: BM_CASE (lowercased by the printer), BM_CAPS (lint) or 0 */
 int bm_want_gap(const Bm *m, const Facts *f, const uint8_t *brk, size_t a, size_t b);
 int bm_case_rule(const Bm *m, const Facts *f, size_t i, const char **why);
+/* the case BM_CASE wants: BMS_LOWER or BMS_UPPER (as *why says it) */
+int bm_case_target(const Bm *m, const Facts *f, size_t i);
+/* c in the case to (BMS_LOWER, BMS_UPPER; ASCII letters only) */
+static inline char bm_recase(char c, int to) { return to == BMS_LOWER ? (c >= 'A' && c <= 'Z' ? (char)(c + 32) : c) : to == BMS_UPPER ? (c >= 'a' && c <= 'z' ? (char)(c - 32) : c) : c; }
+/* a line's indentation to column col: *tabs tabs, then the returned spaces; and whether s[0, n), whitespace, is written so */
+int32_t bm_indent(const Style *st, int32_t col, int32_t *tabs);
+int bm_indent_ok(const Style *st, const char *s, size_t n);
+/* the end of the text needs the line break the style wants (final_newline) and does not have */
+int bm_needs_final_eol(const Bm *m, const Facts *f);
+/* leading commas: the comma before item t (comments between them skipped) that starts t's line, SIZE_MAX if none */
+size_t bm_lead_comma(const Bm *m, const uint8_t *brk, size_t t);
 
 /* brk.c: the line-break and blank-line rules as verdicts on a layout (see brk.c) */
 typedef struct {
@@ -218,7 +247,8 @@ enum {
 	V_BLANKS,                 /* at most one blank line before t */
 	V_NO_BLANK,               /* no blank line before t */
 	V_BREAK,                  /* t starts a line */
-	V_JOIN_CHOICE             /* no break before t, following a choice read on the same layout */
+	V_JOIN_CHOICE,            /* no break before t, following a choice read on the same layout */
+	V_LEAD                    /* the break before t goes before the comma before t */
 };
 typedef void (*BmVerdict)(void *ctx, size_t t, int act, const char *why);
 void bm_blank_rules(Bm *m, const Layout *l, BmVerdict v, void *ctx);
@@ -237,7 +267,7 @@ typedef struct {
 	int whole;                                       /* out: the whole text */
 	size_t nkept, a[BM_MAX_KEPT], z[BM_MAX_KEPT];    /* out: token ranges [a, z) */
 } BmTest;
-int bm_format_test(const char *src, size_t len, const BmAlloc *al, unsigned opts, char **out, size_t *outlen,
+int bm_format_test(const char *src, size_t len, const BmOptions *opt, char **out, size_t *outlen,
                    BmFinding **findings, size_t *nfindings, BmTest *test);
 /* check.c: findings in text order (stable) */
 void bm_sort_findings(Bm *m);

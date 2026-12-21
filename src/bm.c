@@ -32,26 +32,20 @@ BmOptions bm_options_from_bits(unsigned bits)
 	return o;
 }
 
-enum { DEFAULT_NESTING = 400, MAX_NESTING = 5000, DEFAULT_EXPANSION = 16, MAX_EXPANSION = 1000, DEFAULT_TAB = 4, MAX_TAB = 16 };
+enum { DEFAULT_NESTING = 400, DEFAULT_EXPANSION = 16 };
 
 /* reads the options (NULL: the defaults) into m; m->bad when they are not valid */
-static void init(Bm *m, const char *src, size_t len, const BmOptions *o)
+static void init(Bm *m, const char *src, size_t len, const BmOptions *opt)
 {
 	memset(m, 0, sizeof *m);
-	BmOptions lo = BM_OPTIONS_INIT;
-	if (o) {
-		if (o->size < sizeof(size_t) + sizeof(unsigned)) m->bad = 1;   /* not made with BM_OPTIONS_INIT */
-		else memcpy(&lo, o, o->size < sizeof lo ? o->size : sizeof lo);
-	}
-	if ((lo.flags & ~(unsigned)(BM_TEMPLATE | BM_UNVERIFIED)) || lo.dialect < BM_TSQL || lo.dialect > BM_PG || lo.tab_width > MAX_TAB
-	    || lo.max_nesting > MAX_NESTING || lo.max_expansion > MAX_EXPANSION || (lo.today && (lo.today < 19000101 || lo.today > 99991231)))
-		m->bad = 1;
+	BmOptions lo;
+	if (bm_read_options(opt, &lo, NULL) || bm_style_resolve(&lo, &m->st, NULL)) m->bad = 1;
 	m->opts = (lo.flags & BM_TEMPLATE ? BM_OPT_TEMPLATE : 0) | (lo.flags & BM_UNVERIFIED ? BM_OPT_UNVERIFIED : 0)
 	        | (lo.dialect == BM_DB2 ? BM_OPT_DB2 : lo.dialect == BM_PG ? BM_OPT_PG : 0);
 	m->today = lo.today;
 	m->maxdepth = (int)(lo.max_nesting ? lo.max_nesting : DEFAULT_NESTING);
 	m->maxexp = lo.max_expansion ? lo.max_expansion : DEFAULT_EXPANSION;
-	m->tab = lo.tab_width ? lo.tab_width : DEFAULT_TAB;
+	m->eol = m->st.eol == BMS_EOL_LF ? "\n" : m->st.eol == BMS_EOL_CRLF ? "\r\n" : NULL;
 	m->cancel = lo.cancel, m->cancel_ctx = lo.cancel_ctx;
 	m->user = lo.alloc.realloc ? lo.alloc : (BmAlloc){ std_realloc, NULL };
 	m->al = (BmAlloc){ guard_realloc, &m->user };
@@ -81,6 +75,7 @@ int bm_grow(Bm *m, void **pp, size_t *cap, size_t need, size_t size)
 
 void bm_finding_fix(Bm *m, size_t at, int rule, const char *msg, const char *fix, int want, int have)
 {
+	if (m->st.sev[rule] == BMS_OFF) return;
 	if (!GROW(m, m->f, m->nf, m->cf)) return;
 	m->f[m->nf++] = (BmFinding){ at, rule, msg, fix, want, have };
 }
@@ -115,11 +110,9 @@ static int rebuild(Bm *m)
 	return m->nt == nt && m->nn == nn ? 0 : -1;
 }
 
-int bm_open(Bm *m, const char *src, size_t len, const BmAlloc *al, unsigned opts)
+int bm_open(Bm *m, const char *src, size_t len, const BmOptions *opt)
 {
-	BmOptions o = bm_options_from_bits(opts);
-	if (al) o.alloc = *al;
-	init(m, src, len, &o);
+	init(m, src, len, opt);
 	return run(m) ? code(m) : 0;
 }
 void bm_close(Bm *m) { release(m, 0); }
@@ -195,9 +188,17 @@ int bm_check(const char *src, size_t len, const BmOptions *opt, BmFinding **find
 
 /* ---- formatting ---- */
 
-/* the output token o is the input token i, up to keyword case (o is i
-   lowercased) and whitespace ending a -- comment */
-static int same_token(const Bm *m, size_t i, const Bm *v, size_t o)
+/* b[0, n) is a[0, n) in the case the style gives class c (as written: a itself, compared before) */
+static int recased(const Bm *m, int c, const char *a, const char *b, size_t n)
+{
+	int to = m->st.casing[c];
+	if (to == BMS_AS_WRITTEN) return 0;
+	for (size_t k = 0; k < n; k++) if (b[k] != bm_recase(a[k], to)) return 0;
+	return 1;
+}
+/* the output token o is the input token i, up to the case the style gives words and whitespace ending a -- comment.
+   i goes up from call to call; *set is the first SET option statement that does not end before it */
+static int same_token(const Bm *m, size_t i, const Bm *v, size_t o, size_t *set)
 {
 	const Tok *a = &m->t[i], *b = &v->t[o];
 	if (a->kind != b->kind) return 0;
@@ -206,28 +207,27 @@ static int same_token(const Bm *m, size_t i, const Bm *v, size_t o)
 	if (a->kind == T_LCOMMENT) while (an > bn && (as[an - 1] == ' ' || as[an - 1] == '\t')) an--;
 	if (an != bn) return 0;
 	if (!memcmp(as, bs, an)) return 1;
-	/* a case change only where the style lowercases, judged without the
-	   case rule: a known word, built-in or @@ function, a word of a SET
-	   option statement that is not part of a dotted name */
-	int may = 0;
-	if (a->kind == T_VAR) may = an > 1 && as[1] == '@';
-	else if (a->kind == T_WORD) {
-		/* a MixedCase word is a name unless it is a word the style knows: the parser's role alone (a name it labelled a
-		   keyword) does not allow changing it; all lower case or all capitals does */
-		int up = 0, lo = 0;
-		for (size_t k = 0; k < an; k++) { if (as[k] >= 'A' && as[k] <= 'Z') up = 1; else if (as[k] >= 'a' && as[k] <= 'z') lo = 1; }
-		int known = bm_known_in(bm_word(as, an), m->opts & BM_OPT_DIALECT) || bm_builtin_function(as, an) || bm_builtin_type_in(as, an, m->opts & BM_OPT_DIALECT);
-		may = known || (!(up && lo) && a->role == R_KEYWORD);
-		if (!may && !(up && lo) && !(i && m->t[i - 1].kind == T_DOT) && !(i + 1 < m->nt && m->t[i + 1].kind == T_DOT))
-			for (size_t p = 0; p < m->nn && !may; p++)
-				may = m->n[p].kind == N_SET_OPTION && m->n[p].a <= i && i < m->n[p].z;
-	}
-	if (!may) return 0;
-	for (size_t k = 0; k < an; k++) {
-		char c = as[k] >= 'A' && as[k] <= 'Z' ? (char)(as[k] + 32) : as[k];
-		if (bs[k] != as[k] && bs[k] != c) return 0;
-	}
-	return 1;
+	/* a case change only to the case the style gives a class of words, and only where the word is of that class,
+	   judged without the case rule (tok.c): a known word, a built-in or @@ function, a word of a SET option
+	   statement that is not part of a dotted name */
+	unsigned dialect = m->opts & BM_OPT_DIALECT;
+	if (a->kind == T_VAR)
+		return an > 1 && as[1] == '@' && (m->st.casing[WC_FUNCTION] != BMS_UPPER || bm_builtin_variable(as, an)) && recased(m, WC_FUNCTION, as, bs, an);
+	if (a->kind != T_WORD) return 0;
+	if (bm_builtin_function(as, an) && recased(m, WC_FUNCTION, as, bs, an)) return 1;
+	if (bm_builtin_type_in(as, an, dialect) && recased(m, WC_TYPE, as, bs, an)) return 1;
+	if (!recased(m, WC_KEYWORD, as, bs, an)) return 0;
+	if (bm_known_in(bm_word(as, an), dialect) || bm_builtin_function(as, an) || bm_builtin_type_in(as, an, dialect)) return 1;
+	/* a MixedCase word is a name unless it is a word the style knows: the parser's role alone (a name it labelled a
+	   keyword) does not allow changing it; all lower case or all capitals does, but to capitals (where a wrong label
+	   would change the common lower-case name) only in the dialects that fold the case of names */
+	int up = 0, lo = 0;
+	for (size_t k = 0; k < an; k++) { if (as[k] >= 'A' && as[k] <= 'Z') up = 1; else if (as[k] >= 'a' && as[k] <= 'z') lo = 1; }
+	if (up && lo) return 0;
+	if (a->role == R_KEYWORD && (m->st.casing[WC_KEYWORD] != BMS_UPPER || dialect || bm_context_word(as, an))) return 1;
+	if ((i && m->t[i - 1].kind == T_DOT) || (i + 1 < m->nt && m->t[i + 1].kind == T_DOT)) return 0;
+	while (*set < m->nn && !(m->n[*set].kind == N_SET_OPTION && m->n[*set].z > i)) ++*set;
+	return *set < m->nn && m->n[*set].a <= i;
 }
 
 /* the input byte of the output token at output byte b (the tokens are the same) */
@@ -245,9 +245,9 @@ static const char *verify(Bm *m, Bm *v, const char *out, size_t outlen, size_t *
 {
 	*at = SIZE_MAX;
 	if (run(v)) { *oom = v->oom; return "not formatted: the result does not lex"; }
-	size_t n = m->nt < v->nt ? m->nt : v->nt;
+	size_t n = m->nt < v->nt ? m->nt : v->nt, set = 0;
 	for (size_t i = 0; i < n; i++)
-		if (!same_token(m, i, v, i)) { *at = m->t[i].s; return "not formatted: the tokens would change"; }
+		if (!same_token(m, i, v, i, &set)) { *at = m->t[i].s; return "not formatted: the tokens would change"; }
 	if (m->nt != v->nt) { *at = n < m->nt ? m->t[n].s : SIZE_MAX; return "not formatted: the tokens would change"; }
 	v->keep = m->keep;   /* the same tokens: the same ranges are kept as written */
 	n = m->nn < v->nn ? m->nn : v->nn;
@@ -364,7 +364,7 @@ static int format_run(const char *src, size_t len, const BmOptions *opt, char **
 {
 	Bm m;
 	init(&m, src, len, opt);
-	m.eol = eol;
+	if (eol) m.eol = eol;
 	unsigned opts = m.opts;
 	*out = NULL, *outlen = 0, *findings = NULL, *nfindings = 0;
 	int r = run(&m), oom = 0, tries = 0;
@@ -385,7 +385,7 @@ static int format_run(const char *src, size_t len, const BmOptions *opt, char **
 		if (on > (size_t)m.maxexp * len + 65536) { fail = "not formatted: the output would be more times the input than BmOptions.max_expansion allows"; break; }
 		Bm v;
 		init(&v, o, on, opt);
-		v.eol = eol;
+		if (eol) v.eol = eol;
 		if (opts & BM_OPT_UNVERIFIED) { int vr = run(&v); if (!vr) bm_check_run(&v, &(BmCheckStats){ 0 }); oom = v.oom; }
 		else fail = verify(&m, &v, o, on, &at, &oom, test);
 		if (fail && !oom && rebuild(&m)) oom = 1;   /* a failure goes on with the input: its tokens and tree are back */
@@ -404,7 +404,7 @@ static int format_run(const char *src, size_t len, const BmOptions *opt, char **
 			/* the findings bm_check reports on the result, the kept ranges' too */
 			release(&v, 0);
 			init(&v, o, on, opt);
-			v.eol = eol;
+			if (eol) v.eol = eol;
 			if (run(&v) || bm_check_run(&v, &(BmCheckStats){ 0 })) { release(&v, 0); r = -1; break; }
 		}
 		if (!fail) {
@@ -500,6 +500,7 @@ static int chunk_cuts(const char *src, size_t len, const BmOptions *opt, Cut **c
 	Bm g;
 	init(&g, src, len, opt);
 	if (g.bad || len > UINT32_MAX - 1) return 1;
+	if (g.eol) *eol = g.eol;
 	if (bm_lex(&g) < 0 || g.oom) { *err = g.oom ? BM_ENOMEM : code(&g); release(&g, 0); return -1; }
 	size_t cap = 0, start = 0;
 	for (size_t t = 0; t < g.nt; t++) {
@@ -518,12 +519,13 @@ static int chunk_cuts(const char *src, size_t len, const BmOptions *opt, Cut **c
 			e = g.t[u].e;
 		}
 		if (!whole || e <= start || e - start < bm_chunk_min || e >= len) continue;
-		/* the next group starts at the last blank line before its first token */
-		size_t p = e, line = e, a = e;   /* line: the start of the line p is on; a: the start of the last blank line */
+		/* the next group starts at the last blank line before its first token (the last ones, as many as the style allows) */
+		size_t p = e, line = e, blank[3] = { e, e, e }, nb = 0;   /* line: the start of the line p is on; blank: the starts of the last blank lines, the latest first */
 		while (p < len && (src[p] == ' ' || src[p] == '\t' || src[p] == '\r' || src[p] == '\n')) {
-			if (src[p] == '\n') a = line, line = p + 1;
+			if (src[p] == '\n') blank[2] = blank[1], blank[1] = blank[0], blank[0] = line, nb++, line = p + 1;
 			p++;
 		}
+		size_t a = nb ? blank[(nb < g.st.max_blank ? nb : g.st.max_blank) - 1] : e;
 		if (p >= len) continue;   /* nothing after the GO but blank lines: they stay with the end of the text */
 		if (!GROW(&g, *cuts, *ncuts, cap)) { *err = BM_ENOMEM; g.al.realloc(g.al.ctx, *cuts, 0); *cuts = NULL; *ncuts = 0; release(&g, 0); return -1; }
 		(*cuts)[*ncuts][0] = e, (*cuts)[*ncuts][1] = a;
@@ -611,12 +613,10 @@ int bm_format(const char *src, size_t len, const BmOptions *opt, char **out, siz
 {
 	return format_findings(src, len, opt, out, outlen, findings, nfindings, NULL);
 }
-int bm_format_test(const char *src, size_t len, const BmAlloc *al, unsigned opts, char **out, size_t *outlen,
+int bm_format_test(const char *src, size_t len, const BmOptions *opt, char **out, size_t *outlen,
                    BmFinding **findings, size_t *nfindings, BmTest *test)
 {
-	BmOptions o = bm_options_from_bits(opts);
-	if (al) o.alloc = *al;
-	return format_findings(src, len, &o, out, outlen, findings, nfindings, test);
+	return format_findings(src, len, opt, out, outlen, findings, nfindings, test);
 }
 
 void bm_free_text(const BmAlloc *al, char *text)
@@ -624,16 +624,6 @@ void bm_free_text(const BmAlloc *al, char *text)
 	if (al && al->realloc) al->realloc(al->ctx, text, 0);
 	else free(text);
 }
-
-static const char *const rule_names[BM_RULE_COUNT] = {
-	[BM_PARSE] = "parse", [BM_UNCLOSED] = "unclosed", [BM_ENCODING] = "encoding", [BM_FORMAT] = "format", [BM_DEPTH] = "depth",
-	[BM_WHITESPACE] = "whitespace", [BM_SPACE] = "space", [BM_CASE] = "case", [BM_BLANK] = "blank",
-	[BM_INDENT] = "indent", [BM_BREAK] = "break",
-	[BM_LONG] = "long", [BM_CAPS] = "caps", [BM_OR] = "or", [BM_DECLARE] = "declare",
-	[BM_COLUMNS] = "columns", [BM_COMMENT] = "comment", [BM_VERSION] = "version",
-};
-const char *bm_rule_name(int r) { return r > 0 && r < BM_RULE_COUNT && rule_names[r] ? rule_names[r] : "?"; }
-int bm_rule_is_lint(int r) { return r >= BM_LONG && r < BM_RULE_COUNT; }
 
 void bm_free_findings(const BmAlloc *al, BmFinding *f)
 {

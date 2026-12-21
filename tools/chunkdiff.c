@@ -1,6 +1,6 @@
 /* chunkdiff: the batch-by-batch path of bm_format gives what the whole-text path gives.
 
-   chunkdiff [-t] [--db2|--pg] < LIST
+   chunkdiff [-t] [--db2|--pg] [--set KEY=VALUE[,..]] < LIST
 
    For each path in LIST, and for texts made from it (twice and three times with a GO between, with
    assorted gaps around the GO, a GO first, and the same with CRLF line breaks), formats with the
@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "bm.h"
+#include "opts.h"
 
 static char *slurp(const char *path, size_t *n)
 {
@@ -52,7 +52,7 @@ static int g_dialect;
 static int differ(const char *what, const char *path, const char *in, size_t n, size_t *pieces)
 {
 	BmOptions o = BM_OPTIONS_INIT;
-	o.flags = g_flags, o.dialect = g_dialect, o.today = 20261204;
+	o.flags = g_flags, o.dialect = g_dialect, o.today = 20261204, o.style = &opts_style;
 	char *wo = NULL, *co = NULL;
 	size_t wn = 0, cn = 0, wf = 0, cf = 0;
 	BmFinding *wfs = NULL, *cfs = NULL;
@@ -97,6 +97,7 @@ int main(int argc, char **argv)
 		if (!strcmp(argv[i], "-t")) g_flags |= BM_TEMPLATE;
 		else if (!strcmp(argv[i], "--db2")) g_dialect = BM_DB2;
 		else if (!strcmp(argv[i], "--pg")) g_dialect = BM_PG;
+		else if (!strcmp(argv[i], "--set") && i + 1 < argc) { if (opts_set(argv[++i])) return 2; }
 		else { fprintf(stderr, "chunkdiff: unknown option %s\n", argv[i]); return 2; }
 	}
 	static const char *const gaps[] = {   /* the text between two copies of the file, GO in it */

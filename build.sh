@@ -9,7 +9,7 @@ CC=${CC:-zig cc}
 FLAGS="-std=c17 -Wall -Wextra -Werror -O2 -g -fvisibility=hidden -Iinclude -Isrc"
 [ "${SAN:-0}" = 1 ] && FLAGS="$FLAGS -fsanitize=address,undefined -fno-omit-frame-pointer"
 mkdir -p build
-SRC="src/bm.c src/lex.c src/words.c src/parse.c src/builtins.c src/facts.c src/rel.c src/brk.c src/tok.c src/check.c src/print.c"
+SRC="src/bm.c src/style.c src/lex.c src/words.c src/parse.c src/builtins.c src/facts.c src/rel.c src/brk.c src/tok.c src/check.c src/print.c"
 $CC $FLAGS -o build/bmparse.exe tools/bmparse.c $SRC
 $CC $FLAGS -o build/test.exe tests/test.c $SRC
 $CC $FLAGS -o build/perturb.exe tools/perturb.c $SRC

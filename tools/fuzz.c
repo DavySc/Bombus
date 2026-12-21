@@ -1,6 +1,6 @@
 /* fuzz: a mutation fuzzer for the lexer, parser, checker and formatter.
 
-   fuzz [-t] [--db2|--pg] [-n ITERATIONS] [-s SEED] [-i ITERATION] [-o DIR] < LIST
+   fuzz [-t] [--db2|--pg] [--set KEY=VALUE[,..] | --styles] [-n ITERATIONS] [-s SEED] [-i ITERATION] [-o DIR] < LIST
 
    Each iteration takes a file of LIST (read once), applies 1 to 8 random
    mutations (spans deleted, duplicated or moved, bytes replaced, words and
@@ -13,7 +13,8 @@
    - the checker and the formatter agree: when formatting changes the text,
      bm_check reports a finding that is not lint (a --check gate must not pass
      a file that -w then rewrites);
-   and it reports the slowest call. An iteration is reproducible from the seed
+   - in another style than the Bombus style: no statement is kept as written that the Bombus style lays out;
+   With --styles each iteration has a random valid style of its own.  It reports the slowest call. An iteration is reproducible from the seed
    and its number: -i ITERATION runs that one alone and writes its input to
    DIR/input.sql. Built with -fsanitize=undefined -fsanitize-trap=undefined by
    build.sh, so undefined behaviour traps and counts as a crash. */
@@ -22,7 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include "bm.h"
+#include "opts.h"
 
 static char *slurp(const char *path, size_t *n)
 {
@@ -150,11 +151,13 @@ int main(int argc, char **argv)
 {
 	long iterations = 10000, only = -1;
 	uint64_t seed = 1;
-	int templates = 0;
+	int templates = 0, styles = 0;
 	unsigned dialect = 0;
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "-t")) templates = 1;
 		else if (!strcmp(argv[i], "--db2")) dialect = BM_OPT_DB2;
+		else if (!strcmp(argv[i], "--styles")) styles = 1;
+		else if (!strcmp(argv[i], "--set") && i + 1 < argc) { if (opts_set(argv[++i])) return 2; }
 		else if (!strcmp(argv[i], "--pg")) dialect = BM_OPT_PG;
 		else if (!strcmp(argv[i], "-n") && i + 1 < argc) iterations = atol(argv[++i]);
 		else if (!strcmp(argv[i], "-s") && i + 1 < argc) seed = strtoull(argv[++i], NULL, 10);
@@ -181,16 +184,18 @@ int main(int argc, char **argv)
 	}
 	if (!nfiles) { fprintf(stderr, "no files\n"); return 2; }
 	Buf x = { 0 };
-	size_t bad = 0, kept = 0, partly = 0, disagree = 0;
+	size_t bad = 0, newkept = 0, kept = 0, partly = 0, disagree = 0;
 	double slowest = 0;
 	long slowest_at = -1;
 	for (long it = only >= 0 ? only : 0; it < (only >= 0 ? only + 1 : iterations); it++) {
 		rng = (seed * 1000003u + (uint64_t)it * 7919u) * 2654435761u + 1;
 		size_t f = rnd((uint32_t)nfiles);
 		mutate(text[f], len[f], &x);
+		if (styles) opts_random(rnd);
 		unsigned opts = (templates && (it & 1) ? BM_OPT_TEMPLATE : 0) | dialect;
 		cur_text = x.b ? x.b : "", cur_n = x.n, cur_iteration = it;
 		if (only >= 0) write_file(cur_dir, "input.sql", cur_text, cur_n);
+		if (styles && only >= 0) printf("--set %s\n", opts_text);
 		double t0 = now();
 		BmFinding *fs;
 		size_t nf, style = 0;
@@ -204,6 +209,23 @@ int main(int argc, char **argv)
 		if (bm_format(cur_text, cur_n, OPT(opts), &o, &on, &fs, &nf) < 0) { printf("iteration %ld: format out of memory\n", it); bad++; continue; }
 		for (size_t i = 0; i < nf; i++) nformat += fs[i].rule == BM_FORMAT;
 		bm_free_findings(NULL, fs);
+		/* no new fallback: what the Bombus style lays out, every style does (a style must not make the formatter give up) */
+		if (nformat && bm_style_id(OPT(opts)) != bm_style_id(NULL)) {
+			BmOptions d = *OPT(opts);
+			d.style = NULL;
+			char *od;
+			size_t odn, dn, dformat = 0;
+			BmFinding *df;
+			if (bm_format(cur_text, cur_n, &d, &od, &odn, &df, &dn) == 0) {
+				for (size_t i = 0; i < dn; i++) dformat += df[i].rule == BM_FORMAT;
+				bm_free_findings(NULL, df);
+				bm_free_text(NULL, od);
+				if (!dformat) {
+					bad++, newkept++;
+					if (newkept <= 200 || only >= 0) printf("iteration %ld (file %zu%s): kept as written in this style, not in the Bombus style\n", it, f, (opts & BM_OPT_TEMPLATE) ? ", template" : "");
+				}
+			}
+		}
 		if (nformat) { if (on == cur_n && !memcmp(o, cur_text, on)) kept++; else partly++; }
 		if (!style && (on != cur_n || (on && memcmp(o, cur_text, on)))) {
 			disagree++;
@@ -225,7 +247,7 @@ int main(int argc, char **argv)
 		if (only < 0 && (it + 1) % 5000 == 0) fprintf(stderr, "  %ld iterations\n", it + 1);
 	}
 	bad += disagree;
-	fprintf(stderr, "iterations %ld (files %zu, seed %llu): problems %zu (check and format disagree: %zu); kept as written %zu, statements kept in %zu; slowest %.3f s (iteration %ld)\n",
-	        only >= 0 ? 1 : iterations, nfiles, (unsigned long long)seed, bad, disagree, kept, partly, slowest, slowest_at);
+	fprintf(stderr, "iterations %ld (files %zu, seed %llu): problems %zu (check and format disagree: %zu, kept only in this style: %zu); kept as written %zu, statements kept in %zu; slowest %.3f s (iteration %ld)\n",
+	        only >= 0 ? 1 : iterations, nfiles, (unsigned long long)seed, bad, disagree, newkept, kept, partly, slowest, slowest_at);
 	return bad ? 1 : 0;
 }

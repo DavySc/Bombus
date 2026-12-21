@@ -18,20 +18,9 @@
 #endif
 #include <stdlib.h>
 #include <string.h>
-#include "bombus.h"
+#include "opts.h"
 
-/* options from the bit flags this program takes on its command line (1 template, 0x10 Db2, 0x20 PostgreSQL, 0x100 unverified) */
-enum { OPT_TEMPLATE = 1, OPT_DIALECT = 0x30, OPT_DB2 = 0x10, OPT_PG = 0x20, OPT_UNVERIFIED = 0x100 };
-static const BmOptions *OPT(unsigned bits)
-{
-	static BmOptions ring[16];
-	static unsigned next;
-	BmOptions *o = &ring[next++ & 15];
-	*o = (BmOptions)BM_OPTIONS_INIT;
-	o->flags = (bits & OPT_TEMPLATE ? BM_TEMPLATE : 0) | (bits & OPT_UNVERIFIED ? BM_UNVERIFIED : 0);
-	o->dialect = (bits & OPT_DIALECT) == OPT_DB2 ? BM_DB2 : (bits & OPT_DIALECT) == OPT_PG ? BM_PG : (bits & OPT_DIALECT) == 0 ? BM_TSQL : -1;
-	return o;
-}
+enum { OPT_TEMPLATE = BM_OPT_TEMPLATE, OPT_DB2 = BM_OPT_DB2, OPT_PG = BM_OPT_PG, OPT_UNVERIFIED = BM_OPT_UNVERIFIED };
 
 static char *slurp(const char *path, size_t *n)
 {

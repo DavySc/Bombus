@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "bm.h"
+#include "../tools/opts.h"
 
 static int failures;
 #define CHECK(c, ...) do { if (!(c)) { failures++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -441,7 +441,7 @@ static void falls_back(const char *sql, const char *expect, size_t kept, const c
 	size_t n = 0, nf = 0, nformat = 0, at = 0;
 	BmFinding *f = NULL;
 	BmTest test = { fail_at_marker, NULL, 0, 0, { 0 }, { 0 } };
-	int r = bm_format_test(sql, strlen(sql), NULL, 0, &out, &n, &f, &nf, &test);
+	int r = bm_format_test(sql, strlen(sql), OPT(0), &out, &n, &f, &nf, &test);
 	CHECK(r == 0, "%s: format returned %d", what, r);
 	for (size_t i = 0; i < nf; i++) if (f[i].rule == BM_FORMAT) nformat++, at = f[i].at;
 	CHECK(nformat == 1, "%s: %zu format findings", what, nformat);
@@ -706,7 +706,7 @@ static const char *token_kinds(unsigned opts, const char *sql)
 	static char out[256];
 	Bm m;
 	size_t n = 0;
-	bm_open(&m, sql, strlen(sql), NULL, opts);
+	bm_open(&m, sql, strlen(sql), OPT(opts));
 	for (size_t i = 0; i < m.nt && n + 1 < sizeof out; i++) {
 		int k = m.t[i].kind;
 		out[n++] = k == T_WORD ? 'w' : k == T_STRING ? 's' : k == T_QNAME ? 'q' : k == T_PARAM ? 'p' : k == T_DOLLAR ? (m.t[i].kw == 1 ? '<' : '>') : '.';

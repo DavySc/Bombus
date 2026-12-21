@@ -25,7 +25,7 @@
 #include <string.h>
 #include <time.h>
 #include <stdint.h>
-#include "bm.h"
+#include "opts.h"
 
 /* ---- counting allocator: a header in front of each block holds its size ---- */
 typedef struct { size_t allocs, bytes, live, peak; } Count;

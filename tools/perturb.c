@@ -1,6 +1,6 @@
 /* perturb: the normal-form test of the guarantee (README, guarantee 4).
 
-   perturb [-t] [--db2|--pg] [-n ROUNDS] [-s SEED] [-o DIR] < LIST
+   perturb [-t] [--db2|--pg] [--set KEY=VALUE[,..] | --styles] [-n ROUNDS] [-s SEED] [-o DIR] < LIST
 
    For each path in LIST: O = fmt(I) (skipped when the text is kept as
    written). Each round builds P, a random perturbation of O that keeps the
@@ -10,16 +10,17 @@
               move as far as the line above them);
    - trail:   whitespace at the end of a line (also inside a -- comment);
    - blank:   a run of blank lines made longer, blank lines where none may be;
-   - case:    keywords and built-in functions in capitals;
+   - case:    keywords and built-in functions in the other case than the style's;
    - eol:     line endings other than the first line's;
    - break:   a line break the checker calls uncalled-for (one per round, in
               some rounds), a comma moved to the start of the next line.
+   --styles: each file has a random valid style of its own.
    A failure prints the path, the round's seed and the first line where fmt(P)
    and O differ; -o DIR also writes P there. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "bm.h"
+#include "opts.h"
 
 static char *slurp(const char *path, size_t *n)
 {
@@ -107,7 +108,7 @@ static int placed(const L *l, size_t t)
 static int open_layout(L *l, const char *s, size_t n, unsigned opts)
 {
 	memset(l, 0, sizeof *l);
-	if (bm_open(&l->m, s, n, NULL, opts) || bm_facts(&l->m, &l->f)) return -1;
+	if (bm_open(&l->m, s, n, OPT(opts)) || bm_facts(&l->m, &l->f)) return -1;
 	Bm *m = &l->m;
 	size_t nt = m->nt;
 	l->brk = calloc(nt + 1, 1), l->nl = calloc(nt + 1, 1), l->noblank = calloc(nt + 1, 1);
@@ -155,7 +156,22 @@ static void close_layout(L *l)
 enum { P_GAP = 1, P_INDENT = 2, P_TRAIL = 4, P_BLANK = 8, P_CASE = 16, P_EOL = 32 };
 
 /* the output column after writing s[0, n) at column cur */
-static int32_t advance(int32_t cur, const char *s, size_t n) { return (int32_t)bm_col_after(s, n, (uint32_t)cur, 4); }
+static unsigned tabw = 4;   /* the columns of a tab in the style */
+static void set_tab(unsigned opts)
+{
+	BmOptions o;
+	Style st;
+	if (bm_read_options(OPT(opts), &o, NULL) || bm_style_resolve(&o, &st, NULL)) { fprintf(stderr, "perturb: the style is not valid\n"); exit(2); }
+	tabw = st.tabw;
+}
+/* --styles: file number f has a random valid style of its own */
+static void next_style(unsigned opts, uint64_t seed, size_t f)
+{
+	rng = (seed * 1000003u + f * 104729u) * 2654435761u + 1;
+	opts_random(rnd);
+	set_tab(opts);
+}
+static int32_t advance(int32_t cur, const char *s, size_t n) { return (int32_t)bm_col_after(s, n, (uint32_t)cur, tabw); }
 
 /* the token a line starting with t continues, as the printer reads it: on the
    line of the code before t, the one with the largest column not past t's, or
@@ -207,7 +223,7 @@ static int perturb(const L *l, const char *s, size_t n, unsigned kinds, Buf *o)
 		} else if (skip) { put(o, s + gs, ge - gs); cur = advance(cur, s + gs, ge - gs); }
 		else if (l->brk[t]) {
 			int k = l->nl[t];
-			if ((kinds & P_BLANK) && t && k == 2 && chance(30)) k += 1 + (int)rnd(2);
+			if ((kinds & P_BLANK) && t && k == m->st.max_blank + 1 && chance(30)) k += 1 + (int)rnd(2);
 			if ((kinds & P_BLANK) && t && k == 1 && l->noblank[t] && chance(30)) k += 1 + (int)rnd(2);
 			for (int i = 0; i < k; i++) {
 				if ((kinds & P_TRAIL) && chance(10)) put(o, rnd(2) ? " " : "\t", 1);
@@ -223,12 +239,15 @@ static int perturb(const L *l, const char *s, size_t n, unsigned kinds, Buf *o)
 				if (r != SIZE_MAX) col += nc[r] - (int32_t)l->f.col[r];
 			}
 			if (col < 0) bad = 1, col = 0;
-			spaces(o, col);
+			if ((kinds & P_INDENT) && l->free_line[t] && chance(20)) {   /* the same column, with tabs */
+				for (int32_t k = col / (int32_t)tabw; k > 0; k--) put(o, "\t", 1);
+				spaces(o, col % (int32_t)tabw);
+			} else spaces(o, col);
 			cur = col;
 		} else {
 			int want = l->f.mode[t - 1] == MODE_CHECK && l->f.mode[t] == MODE_CHECK ? bm_want_gap(m, &l->f, l->brk, t - 1, t) : -1;
 			if ((kinds & P_GAP) && want == 1 && chance(20)) {
-				if (rnd(3) == 0) put(o, "\t", 1), cur += 1;
+				if (rnd(3) == 0) put(o, "\t", 1), cur = advance(cur, "\t", 1);
 				else { int w = 2 + (int)rnd(2); spaces(o, w); cur += w; }
 			} else { put(o, s + gs, ge - gs); cur = advance(cur, s + gs, ge - gs); }
 		}
@@ -238,8 +257,16 @@ static int perturb(const L *l, const char *s, size_t n, unsigned kinds, Buf *o)
 		if ((kinds & P_CASE) && l->f.mode[t] == MODE_CHECK && chance(30)) {
 			if (k->kind == T_WORD && (k->role == R_KEYWORD || (k->role == R_FUNCTION && bm_builtin_function(s + k->s, k->e - k->s) && !(t && m->t[t - 1].kind == T_DOT)))) upper = 1;
 			if (k->kind == T_VAR && k->e - k->s > 2 && s[k->s + 1] == '@') upper = 1;
+			/* the other case than the style's, for a word the style recases (not one it leaves as written) */
+			int to = upper ? bm_case_target(m, &l->f, t) : BMS_AS_WRITTEN;
+			size_t wn = k->e - k->s;
+			if (to == BMS_AS_WRITTEN) upper = 0;
+			if (to == BMS_UPPER) {
+				upper = k->kind == T_VAR ? bm_builtin_variable(s + k->s, wn) : (m->opts & BM_OPT_DIALECT) || bm_known_in(k->kw, 0) || bm_builtin_function(s + k->s, wn) || bm_context_word(s + k->s, wn);
+				if (upper) upper = 2;
+			}
 		}
-		if (upper) for (size_t b = k->s; b < k->e; b++) { char c = s[b]; put(o, &(char){ c >= 'a' && c <= 'z' ? (char)(c - 32) : c }, 1); }
+		if (upper) for (size_t b = k->s; b < k->e; b++) { char c = bm_recase(s[b], upper == 2 ? BMS_LOWER : BMS_UPPER); put(o, &c, 1); }
 		else put(o, s + k->s, k->e - k->s);
 		cur = advance(cur, s + k->s, k->e - k->s);
 		if ((kinds & P_TRAIL) && k->kind == T_LCOMMENT && l->f.mode[t] != MODE_SKIP && chance(20)) put(o, "  ", 2);
@@ -272,7 +299,7 @@ static int break_site(const L *l, const char *s, size_t n, unsigned opts, Buf *o
 	o->n = 0;
 	size_t at;   /* where the token the checker must name is in the perturbed text */
 	int comma_ok = 1;
-	if (m->t[t].kind == T_COMMA && t + 1 < nt && l->brk[t + 1] && l->f.col[t + 1] >= 2 && !is_comment_kind(m->t[t + 1].kind) && placed(l, t + 1)) {
+	if (!m->st.lead && m->t[t].kind == T_COMMA && t + 1 < nt && l->brk[t + 1] && l->f.col[t + 1] >= 2 && !is_comment_kind(m->t[t + 1].kind) && placed(l, t + 1)) {
 		/* a, / b  ->  a / , b */
 		put(o, s, m->t[t - 1].e);
 		for (int k = 0; k < l->nl[t + 1]; k++) put(o, l->eol, strlen(l->eol));   /* blank lines stay */
@@ -327,7 +354,7 @@ static long line_col(const char *s, size_t base, size_t at)
 {
 	size_t k = at;
 	while (k > base && (s[k - 1] == ' ' || s[k - 1] == '\t')) k--;
-	return k == base || s[k - 1] == '\n' ? (long)bm_col_after(s + k, at - k, 0, 4) : -1;
+	return k == base || s[k - 1] == '\n' ? (long)bm_col_after(s + k, at - k, 0, tabw) : -1;
 }
 /* the kept range in[is, ie) is o[os, oe) with only the whitespace that starts
    its lines changed: every line moved by the same amount d (none before
@@ -342,7 +369,7 @@ static int moved_whole(const char *in, size_t is, size_t ie, const char *o, size
 			size_t ki = 0, kj = 0;
 			while (i + ki < ie && (in[i + ki] == ' ' || in[i + ki] == '\t')) ki++;
 			while (j + kj < oe && (o[j + kj] == ' ' || o[j + kj] == '\t')) kj++;
-			long wi = (long)bm_col_after(in + i, ki, 0, 4), wj = (long)bm_col_after(o + j, kj, 0, 4);   /* columns: a tab is not one */
+			long wi = (long)bm_col_after(in + i, ki, 0, tabw), wj = (long)bm_col_after(o + j, kj, 0, tabw);   /* columns: a tab is not one */
 			int blank = i + ki == ie || in[i + ki] == '\r' || in[i + ki] == '\n';   /* whitespace only: as written */
 			if (blank && (ki != kj || memcmp(in + i, o + j, ki))) return 0;
 			if (!have && !blank && wj > 0) d = wj - wi, have = 1;
@@ -356,7 +383,7 @@ static int moved_whole(const char *in, size_t is, size_t ie, const char *o, size
 	}
 	return i == ie && j == oe;
 }
-static int keep_stress(unsigned opts, int rounds, uint64_t seed)
+static int keep_stress(unsigned opts, int rounds, uint64_t seed, int styles)
 {
 	char path[4096];
 	size_t files = 0, tried = 0, one = 0, more = 0, whole = 0, shown = 0, bad = 0, tokens = 0, kept_tokens = 0;
@@ -367,8 +394,9 @@ static int keep_stress(unsigned opts, int rounds, uint64_t seed)
 		char *in = slurp(path, &n);
 		if (!in) { fprintf(stderr, "unreadable: %s\n", path); continue; }
 		files++;
+		if (styles) next_style(opts, seed, files);
 		Bm m;
-		if (bm_open(&m, in, n, NULL, opts) || !m.nt) { bm_close(&m); free(in); continue; }
+		if (bm_open(&m, in, n, OPT(opts)) || !m.nt) { bm_close(&m); free(in); continue; }
 		for (int r = 0; r < rounds; r++) {
 			rng = (seed * 1000003u + files * 7919u + (uint64_t)r) * 2654435761u + 1;
 			size_t fail_token = rnd((uint32_t)m.nt);
@@ -376,7 +404,7 @@ static int keep_stress(unsigned opts, int rounds, uint64_t seed)
 			char *o;
 			size_t on, nf, nformat = 0;
 			BmFinding *f;
-			if (bm_format_test(in, n, NULL, opts, &o, &on, &f, &nf, &test) < 0) { fprintf(stderr, "out of memory: %s\n", path); return 2; }
+			if (bm_format_test(in, n, OPT(opts), &o, &on, &f, &nf, &test) < 0) { fprintf(stderr, "out of memory: %s\n", path); return 2; }
 			for (size_t i = 0; i < nf; i++) nformat += f[i].rule == BM_FORMAT;
 			tried++;
 			tokens += m.nt;
@@ -385,7 +413,7 @@ static int keep_stress(unsigned opts, int rounds, uint64_t seed)
 				if (test.nkept == 1) one++; else more++;
 				/* each kept range is in the result byte for byte, up to its lines' move */
 				Bm v;
-				if (bm_open(&v, o, on, NULL, opts) || v.nt != m.nt) { bad++; printf("BAD %s: the result does not lex to the same tokens\n", path); }
+				if (bm_open(&v, o, on, OPT(opts)) || v.nt != m.nt) { bad++; printf("BAD %s: the result does not lex to the same tokens\n", path); }
 				else for (size_t i = 0; i < test.nkept; i++) {
 					size_t a = test.a[i], z = test.z[i], is = m.t[a].s, ie = m.t[z - 1].e, os = v.t[a].s, oe = v.t[z - 1].e;
 					kept_tokens += z - a;
@@ -418,10 +446,12 @@ int main(int argc, char **argv)
 	int rounds = 20;
 	uint64_t seed = 1;
 	const char *dir = NULL;
-	int keep = 0;
+	int keep = 0, styles = 0;
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "-t")) opts |= BM_OPT_TEMPLATE;
 		else if (!strcmp(argv[i], "--db2")) opts |= BM_OPT_DB2;
+		else if (!strcmp(argv[i], "--styles")) styles = 1;
+		else if (!strcmp(argv[i], "--set") && i + 1 < argc) { if (opts_set(argv[++i])) return 2; }
 		else if (!strcmp(argv[i], "--pg")) opts |= BM_OPT_PG;
 		else if (!strcmp(argv[i], "-k")) keep = 1;
 		else if (!strcmp(argv[i], "-n") && i + 1 < argc) rounds = atoi(argv[++i]);
@@ -429,7 +459,8 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "-o") && i + 1 < argc) dir = argv[++i];
 		else { fprintf(stderr, "usage: perturb [-t] [-k] [-n ROUNDS] [-s SEED] [-o DIR] < LIST\n"); return 2; }
 	}
-	if (keep) return keep_stress(opts, rounds, seed);
+	set_tab(opts);
+	if (keep) return keep_stress(opts, rounds, seed, styles);
 	char path[4096];
 	size_t files = 0, skipped = 0, tried = 0, failed = 0, breaks = 0, fails_by_kind[8] = { 0 };
 	static const char *const kind_names[] = { "gap", "indent", "trail", "blank", "case", "eol", "break" };
@@ -440,6 +471,7 @@ int main(int argc, char **argv)
 		char *in = slurp(path, &n);
 		if (!in) { fprintf(stderr, "unreadable: %s\n", path); continue; }
 		files++;
+		if (styles) next_style(opts, seed, files);
 		char *out = format(in, n, opts, &on);
 		free(in);
 		if (!out) { skipped++; continue; }
@@ -471,6 +503,7 @@ int main(int argc, char **argv)
 			if (kind_ix < 8) fails_by_kind[kind_ix]++;
 			printf("FAIL %s: round %d (seed %llu), %s%s\n", path, r, (unsigned long long)seed,
 			       kind_ix < 7 ? kind_names[kind_ix] : "all kinds", f ? "" : ": kept as written");
+			if (styles) printf("    --set %s\n", opts_text);
 			if (f) first_diff(out, on, f, fn);
 			if (dir) {
 				const char *base = path + strlen(path);

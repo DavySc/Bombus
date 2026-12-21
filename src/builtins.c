@@ -53,6 +53,43 @@ static const char *const pg_types[] = {
 	"timestamptz", "timetz", "trigger", "tsquery", "tsvector", "uuid", "varbit", "void",
 };
 
+/* SQL Server's @@ functions (a variable may be named @@x too) */
+static const char *const variables[] = {
+	"@@connections", "@@cpu_busy", "@@cursor_rows", "@@datefirst", "@@dbts", "@@error", "@@fetch_status",
+	"@@identity", "@@idle", "@@io_busy", "@@langid", "@@language", "@@lock_timeout", "@@max_connections",
+	"@@max_precision", "@@microsoftversion", "@@nestlevel", "@@options", "@@pack_received", "@@pack_sent",
+	"@@packet_errors", "@@procid", "@@remserver", "@@rowcount", "@@servername", "@@servicename", "@@spid",
+	"@@textsize", "@@timeticks", "@@total_errors", "@@total_read", "@@total_write", "@@trancount", "@@version",
+};
+
+/* words that are keywords only where the grammar expects them and that the word table (words.h) does not hold: what
+   may be written in capitals when the parser says keyword (tok.c) */
+static const char *const context[] = {
+	"absolute", "append", "array", "ascii", "atomic", "auto", "base64", "begin_dialog", "both", "called",
+	"caller", "cascaded", "catalog", "ccsid", "collation", "committed", "concurrent", "constant", "contained",
+	"conversation", "counter", "cube", "cycle", "day", "days", "definer", "delay", "deterministic", "dialog",
+	"disabled", "disallow", "distribute", "dynamic", "dynamic_only", "each", "elements", "enabled",
+	"encryption", "exclude", "explicit", "false", "fast_forward", "first", "flush", "following", "force",
+	"forceseek", "forward_only", "found", "global", "groups", "hash", "hint", "hour", "hours", "ignore",
+	"ilike", "immediate", "immutable", "include", "increment", "inherited", "inline", "inout", "input",
+	"insensitive", "invoker", "isolation", "json", "keyset", "label", "language", "last", "lateral", "leading",
+	"leakproof", "level", "limit", "local", "localtime", "locked", "login", "lower", "mark", "materialized",
+	"max_recursion", "maxdop", "maxrecursion", "maxvalue", "minute", "minutes", "minvalue", "mode", "modifies",
+	"month", "months", "move", "name", "native_compilation", "natural", "no", "nocount", "noexpand", "nolock",
+	"none", "nothing", "notify", "nowait", "nulls", "object", "only", "optimistic", "optimize", "ordinality",
+	"others", "overlaps", "overriding", "owner", "paglock", "parallel", "path", "persisted", "placing",
+	"preceding", "prior", "query", "range", "raw", "read_only", "readonly", "readpast", "reads", "receive",
+	"recompile", "recursive", "relative", "release", "repeatable", "replace", "resample", "respect",
+	"restricted", "result", "returned_sqlstate", "returning", "reverse", "role", "rollup", "root", "row",
+	"rowlock", "rows", "safe", "savepoint", "scalar", "schemabinding", "scroll", "scroll_locks", "second",
+	"seconds", "security", "self", "send", "sensitive", "sequence", "serializable", "server", "setof", "sets",
+	"share", "similar", "skip", "slice", "snapshot", "specific", "sql", "sqlexception", "sqlstate",
+	"sqlwarning", "stable", "start", "static", "strict", "symmetric", "synonym", "system_time", "tablock",
+	"tablockx", "time", "timestamp", "trailing", "true", "type", "type_warning", "unbounded", "uncommitted",
+	"unknown", "unsafe", "updlock", "value", "view_metadata", "volatile", "wait", "window", "without", "work",
+	"xact_abort", "xlock", "xml", "xmlattributes", "year", "years", "zone",
+};
+
 static int lower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 
 static int find(const char *const *list, size_t count, const char *s, size_t n)
@@ -78,12 +115,16 @@ int bm_builtin_type_in(const char *s, size_t n, unsigned dialect)
 {
 	return bm_builtin_type(s, n) || (dialect == BM_OPT_PG && find(pg_types, sizeof pg_types / sizeof *pg_types, s, n));
 }
+int bm_builtin_variable(const char *s, size_t n) { return find(variables, sizeof variables / sizeof *variables, s, n); }
+int bm_context_word(const char *s, size_t n) { return find(context, sizeof context / sizeof *context, s, n); }
 
 /* for the tests: the lists are sorted */
 int bm_builtins_sorted(void)
 {
 	for (size_t i = 1; i < sizeof functions / sizeof *functions; i++) if (strcmp(functions[i - 1], functions[i]) >= 0) return 0;
 	for (size_t i = 1; i < sizeof types / sizeof *types; i++) if (strcmp(types[i - 1], types[i]) >= 0) return 0;
+	for (size_t i = 1; i < sizeof variables / sizeof *variables; i++) if (strcmp(variables[i - 1], variables[i]) >= 0) return 0;
+	for (size_t i = 1; i < sizeof context / sizeof *context; i++) if (strcmp(context[i - 1], context[i]) >= 0) return 0;
 	for (size_t i = 1; i < sizeof pg_types / sizeof *pg_types; i++) if (strcmp(pg_types[i - 1], pg_types[i]) >= 0) return 0;
 	return 1;
 }
