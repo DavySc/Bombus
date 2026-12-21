@@ -156,6 +156,7 @@ int bm_style_resolve(const BmOptions *o, Style *st, BmOptionsError *err)
 	st->on_join = VAL(join_on) == BMS_ON_JOIN_LINE;
 	st->then = (uint8_t)VAL(case_then);
 	st->cond = (uint8_t)VAL(conditions);
+	st->cond_on = (uint8_t)VAL(join_conditions);
 	st->max_blank = (uint8_t)VAL(max_blank_lines);
 	st->blank_in_blocks = VAL(blank_in_blocks) == BMS_BLANK_KEEP;
 	st->eol = (uint8_t)VAL(eol);

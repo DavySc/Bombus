@@ -311,7 +311,12 @@ static void write_text(P *p)
 	size_t gs = m->nt ? m->t[m->nt - 1].e : bom;
 	if (m->nt && bm_kept_gap(m, &p->f, m->nt)) put(p, s + gs, m->len - gs);
 	else for (size_t j = gs; j < m->len; j++) if (s[j] == '\n') put(p, p->eol, p->eol_n);
-	if (bm_needs_final_eol(m, &p->f)) put(p, p->eol, p->eol_n);
+	if (bm_needs_final_eol(m, &p->f)) {
+		/* the line break the result has first: that of a mixed text's first line may have gone with a join */
+		const char *nl = m->eol || !p->no ? NULL : memchr(p->o, '\n', p->no);
+		if (nl) p->eol = nl > p->o && nl[-1] == '\r' ? "\r\n" : "\n", p->eol_n = strlen(p->eol);
+		put(p, p->eol, p->eol_n);
+	}
 }
 
 /* formats the parsed text in m into *out (allocated through m's allocator).

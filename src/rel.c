@@ -159,7 +159,6 @@ static void set_node(R *r, size_t i, int kind, size_t anchor, int32_t delta, con
 static int andor_clause(R *r, size_t i, size_t a, size_t *anchor, int32_t *delta)
 {
 	const Bm *m = r->m;
-	if (m->st.cond != BMS_COND_RIGHT) return 0;   /* the and/or is not right-aligned: the query goes by its line */
 	size_t lf = bm_line_first(r->brk, a);
 	int lk = tkw(m, lf);
 	if (lk != K_and && lk != K_or) return 0;
@@ -170,6 +169,7 @@ static int andor_clause(R *r, size_t i, size_t a, size_t *anchor, int32_t *delta
 		if (gk == N_AND || gk == N_OR) { chain |= m->n[g].a <= lf && lf < m->n[g].z; continue; }
 		if (gk == N_WHERE || gk == N_HAVING || gk == N_ON || gk == N_WHEN || gk == N_WHEN_MATCHED || gk == N_IF || gk == N_WHILE) {
 			if (!chain) return 0;
+			if (gk != N_IF && gk != N_WHILE && (gk == N_ON ? m->st.cond_on : m->st.cond) != BMS_COND_RIGHT) return 0;   /* the and/or is not right-aligned: the query goes by its line */
 			*anchor = gt, *delta = 0;
 			return REL_ACOL;
 		}
@@ -184,9 +184,9 @@ static int andor_clause(R *r, size_t i, size_t a, size_t *anchor, int32_t *delta
 }
 
 /* an and/or starting a line, by the word gt that owns its condition (where, having, on, when) */
-static void set_cond(R *r, size_t op, size_t gt, const char *right)
+static void set_cond(R *r, size_t op, size_t gt, int cond, const char *right)
 {
-	switch (r->m->st.cond) {
+	switch (cond) {
 	case BMS_COND_INDENT: set(r, op, REL_LINE, gt, r->m->st.unit, "and/or one indent under the line of its where/having/on/when"); break;
 	case BMS_COND_UNDER: set(r, op, REL_COL, gt, 0, "and/or under its where/having/on/when"); break;
 	default: set(r, op, REL_RIGHT, gt, 0, right);
@@ -360,9 +360,9 @@ static void relations(R *r)
 			if (g == UINT32_MAX) break;
 			int gk = m->n[g].kind;
 			size_t gt = first_sig(m, g);
-			if (gk == N_WHERE || gk == N_HAVING) set_cond(r, op, gt, "and/or right-aligned with where");
-			else if (gk == N_ON) set_cond(r, op, gt, "and/or right-aligned with on");
-			else if (gk == N_WHEN || gk == N_WHEN_MATCHED) set_cond(r, op, gt, "and/or right-aligned with when");
+			if (gk == N_WHERE || gk == N_HAVING) set_cond(r, op, gt, m->st.cond, "and/or right-aligned with where");
+			else if (gk == N_ON) set_cond(r, op, gt, m->st.cond_on, "and/or right-aligned with on");
+			else if (gk == N_WHEN || gk == N_WHEN_MATCHED) set_cond(r, op, gt, m->st.cond, "and/or right-aligned with when");
 			else if (gk == N_IF || gk == N_WHILE) set(r, op, REL_ACOL, gt, 0, "and/or at the column of its if");
 			else if (gk == N_PAREN) set(r, op, REL_COL, gt, 1, "and/or after the ( of its brackets");
 			break;
@@ -498,8 +498,8 @@ static void relations(R *r)
 			for (size_t t = n->a; t < n->z; t++) if (tkw(m, t) == K_using) { us = t; set(r, t, bk, a, 0, "using under its merge"); break; }
 			CHILDREN(ch, i) {
 				int ck = m->n[ch].kind;
-				if (ck == N_ON && us != SIZE_MAX && m->st.cond == BMS_COND_INDENT) set_node(r, ch, REL_COL, us, m->st.unit, "on one indent under its merge's using");
-				else if (ck == N_ON && us != SIZE_MAX && m->st.cond == BMS_COND_UNDER) set_node(r, ch, REL_COL, us, 0, "on under its merge's using");
+				if (ck == N_ON && us != SIZE_MAX && m->st.cond_on == BMS_COND_INDENT) set_node(r, ch, REL_COL, us, m->st.unit, "on one indent under its merge's using");
+				else if (ck == N_ON && us != SIZE_MAX && m->st.cond_on == BMS_COND_UNDER) set_node(r, ch, REL_COL, us, 0, "on under its merge's using");
 				else if (ck == N_ON && us != SIZE_MAX) set_node(r, ch, REL_RIGHT, us, 0, "on right-aligned with its merge's using");
 				else if (ck == N_ON || ck == N_WHEN_MATCHED || ck == N_OUTPUT) set_node(r, ch, bk, a, 0, "a part of a merge under its merge");
 			}
@@ -508,7 +508,7 @@ static void relations(R *r)
 		case N_WHEN_MATCHED: {
 			for (size_t t = n->a + 1; t < n->z && tkw(m, t) != K_then; t++) {
 				int w = tkw(m, t);
-				if (w == K_and) { set_cond(r, t, a, "the and of a when: right-aligned with when"); break; }
+				if (w == K_and) { set_cond(r, t, a, m->st.cond, "the and of a when: right-aligned with when"); break; }
 				if (w != K_not && w != K_matched && w != K_by && w != K_target && w != K_source) break;
 			}
 			for (size_t t = n->a; t < n->z; t++) {

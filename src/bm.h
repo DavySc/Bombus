@@ -29,9 +29,10 @@ typedef struct {
 	uint8_t eol, final_newline;       /* BMS_EOL_*; 1: the text ends with a line break */
 	uint8_t casing[WC_COUNT];         /* BMS_LOWER, BMS_UPPER, BMS_AS_WRITTEN */
 	uint8_t lead, hang;               /* leading commas; how many columns left of the item they start */
-	uint8_t on_join, then, cond;      /* on on its join's line; BMS_THEN_*; BMS_COND_* */
+	uint8_t on_join, then;            /* on on its join's line; BMS_THEN_* */
+	uint8_t cond, cond_on;            /* BMS_COND_*: the and/or of a where, having or when; of an on */
 	uint8_t max_blank, blank_in_blocks;
-	uint8_t vertical[BMS_L_EXEC + 1]; /* by BMS_L_*: a list of two or more is always vertical */
+	uint8_t vertical[BMS_L_EXEC + 1]; /* by BMS_L_*: 1: a list of two or more is always vertical; 2 (infer.c): report those that are */
 	int8_t delta[D_COUNT];
 	uint8_t sev[BM_RULE_COUNT];       /* BMS_OFF .. BMS_ERROR */
 	uint16_t long_limit, target;

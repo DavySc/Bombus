@@ -188,6 +188,10 @@ static void list_breaks(B *b, size_t kw, size_t i, int ik, int first, const char
 		if (inline_ && break_after(b, from, s)) inline_ = 0;
 		from = s - 1;
 	}
+	if (vertical == 2) {   /* infer.c counts the vertical lists */
+		if (!inline_ && n > 1) verdict(b, kw, V_JOIN, "a vertical list");
+		vertical = 0;
+	}
 	if (!n || (inline_ && !(vertical && n > 1))) return;
 	int nth = 0;
 	CHILDREN(ch, i) if ((!ik || m->n[ch].kind == ik) && first_sig(m, ch) < m->n[ch].z) {

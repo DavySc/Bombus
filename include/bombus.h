@@ -91,7 +91,7 @@ enum { BMS_L_SELECT, BMS_L_GROUP_BY, BMS_L_ORDER_BY, BMS_L_DECLARE, BMS_L_SET, B
        BMS_L_SLOTS = 12 };                                                   /* list_form's index, with room to grow */
 enum { BMS_ON_OWN_LINE = 1, BMS_ON_JOIN_LINE = 2 };                          /* join_on */
 enum { BMS_THEN_KEEP = 1, BMS_THEN_OWN_LINE = 2, BMS_THEN_WHEN_LINE = 3 };   /* case_then */
-enum { BMS_COND_RIGHT = 1, BMS_COND_INDENT = 2, BMS_COND_UNDER = 3 };        /* conditions */
+enum { BMS_COND_RIGHT = 1, BMS_COND_INDENT = 2, BMS_COND_UNDER = 3 };        /* conditions, join_conditions */
 enum { BMS_BLANK_REMOVE = 1, BMS_BLANK_KEEP = 2 };                           /* blank_in_blocks */
 enum { BMS_EOL_KEEP = 1, BMS_EOL_LF = 2, BMS_EOL_CRLF = 3 };                 /* eol */
 enum { BMS_FINAL_KEEP = 1, BMS_FINAL_ALWAYS = 2 };                           /* final_newline */
@@ -107,7 +107,7 @@ typedef struct {
 	unsigned char leading_comma;    /* BMS_HANG, BMS_AT_ITEM */
 	unsigned char join_on;          /* BMS_ON_* */
 	unsigned char case_then;        /* BMS_THEN_* */
-	unsigned char conditions;       /* BMS_COND_* */
+	unsigned char conditions, join_conditions;   /* BMS_COND_* */
 	unsigned char align_on, align_nested, align_params, align_declare, align_set;   /* 1 + the columns (0 to 12) */
 	unsigned char max_blank_lines;  /* 1 to 3 */
 	unsigned char blank_in_blocks;  /* BMS_BLANK_* */
@@ -176,6 +176,30 @@ BM_API int bm_style_selftest(const BmOptions *opt);
 
 /* "0.5.4": the library's version */
 BM_API const char *bm_version(void);
+
+/* ---- a style from examples ----
+   The style in which the example texts are as they should be, or as nearly as an option can say: the one with
+   the fewest layout findings in them.  opt: the dialect, template flag, limits and allocator (its style is not
+   looked at).  *style is set whole, ready for BmOptions.style.  shown[i], for option i (bm_option_info; an array
+   of bm_option_count(), or NULL), says what the examples show of it. */
+typedef struct { const char *src; size_t len; } BmText;
+enum {
+	BM_SHOWN_NO,        /* the examples do not tell: the preset's value */
+	BM_SHOWN_GUESSED,   /* they do not tell: a value that goes with what they do show */
+	BM_SHOWN_YES,       /* the places in the examples that tell the values apart are for this one */
+	BM_SHOWN_MIXED      /* most are, and some are for another: against is how many */
+};
+typedef struct {
+	int how;                  /* BM_SHOWN_* */
+	size_t places, against;   /* the places that tell (a line, a word, a list), and how many of them are against the value */
+} BmShown;
+typedef struct {
+	size_t findings;          /* layout findings left in the examples under the style: what no option explains */
+	size_t preset_findings;   /* under the Bombus style, for comparison */
+	size_t skipped;           /* statements that do not parse: they show nothing */
+	size_t tokens;            /* in the examples */
+} BmInferStats;
+BM_API int bm_infer(const BmText *texts, size_t ntexts, const BmOptions *opt, BmStyle *style, BmShown *shown, BmInferStats *stats);
 
 typedef struct {
 	size_t at;         /* byte offset */
