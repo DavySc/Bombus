@@ -27,7 +27,7 @@ const HOW = ['no', 'guessed', 'shown', 'mixed'];
 
 function options(o = {}) {
 	const dialect = (o.dialect ?? 'tsql').toLowerCase();
-	if (!(dialect in DIALECTS)) throw new RangeError(`bombus: dialect is tsql, db2 or pg, not ${o.dialect}`);
+	if (!Object.prototype.hasOwnProperty.call(DIALECTS, dialect)) throw new RangeError(`bombus: dialect is tsql, db2 or pg, not ${o.dialect}`);
 	return (o.template ? OPT_TEMPLATE : 0) | DIALECTS[dialect];
 }
 

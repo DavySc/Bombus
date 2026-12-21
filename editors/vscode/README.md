@@ -26,6 +26,14 @@ Linux and macOS (x64 and arm64), so nothing else needs installing.
 
 ## Your own style
 
+Run **Bombus: Configure Style**. The page opens with your file as the example: it works out the style
+the file is written in, says it in plain words, and shows other SQL laid out that way. Change any option,
+advanced ones too, and see at once what it does and how many places in your code disagree. You can also
+pick between pairs of snippets, or start from the `bombus.toml` you have. **Save bombus.toml** writes it to
+the workspace folder. Everything runs in the page; no SQL leaves your computer.
+
+Without the page:
+
 1. Open a file that is formatted the way you like and run **Bombus: Derive Style From This File**
    (with a selection: from the selection). **Bombus: Derive Style From Folder...** takes the `.sql`
    files of a folder, at most 200 and 5 MB of them.

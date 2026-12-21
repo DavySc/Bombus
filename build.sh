@@ -29,7 +29,7 @@ run_jobs() {
 	done
 	failed=
 	for p in $pids; do wait "$p" || failed="$failed lane"; done
-	while read -r name cmd; do
+	while read -r name cmd || [ -n "$name" ]; do
 		if [ "$(cat "build/jobs/$name.status" 2>/dev/null)" = 0 ]; then tail -n 1 "build/jobs/$name.out"
 		else failed="$failed $name"; echo "---- $name: FAILED: $cmd"; cat "build/jobs/$name.out" 2>/dev/null || :; echo "----"; fi
 	done < build/jobs/list
@@ -37,7 +37,7 @@ run_jobs() {
 }
 # one of the JOBS: takes the next command nobody has (mkdir makes a directory once, whoever asks first)
 lane() {
-	while read -r name cmd; do
+	while read -r name cmd || [ -n "$name" ]; do
 		mkdir "build/jobs/$name.taken" 2>/dev/null || continue
 		if eval "$cmd" > "build/jobs/$name.out" 2>&1 < /dev/null; then echo 0; else echo 1; fi > "build/jobs/$name.status"
 	done < build/jobs/list
@@ -153,7 +153,7 @@ row() {
 	n=$1 where="$2 $3" style=$4
 	list=build/jobs/row$1.lst dir=build/jobs/row$1.d
 	mkdir -p "$dir"
-	samples "$2" "$3" > "$list"
+	samples "$2" "$3" > "$list" && [ -s "$list" ] || return 1
 	set -- "$2" "$3"
 	case "$1" in tsql) d= ;; *) d=--$1 ;; esac
 	case "$2" in -t) t=-t ;; *) t= ;; esac
@@ -170,8 +170,8 @@ styles_perturb() {   # DIALECT [--db2|--pg]
 	list=build/jobs/styles_$1.lst
 	: > "$list"
 	for k in 1 2 3 4 5 6 7 8; do samples "$1" -t >> "$list"; done
-	gate "random styles, perturb, $1" "files * (kept as written 0)*failed 0" build/perturb.exe -t $2 --styles -n 40 -s 1 < "$list" || return 1
-	gate "random styles, fallback, $1" "files *more 0, the whole text 0;*bad 0" build/perturb.exe -t -k $2 --styles -n 10 -s 1 < "$list"
+	gate "random styles, perturb, $1" "files [1-9]* (kept as written 0)*failed 0" build/perturb.exe -t $2 --styles -n 40 -s 1 < "$list" || return 1
+	gate "random styles, fallback, $1" "files [1-9]*more 0, the whole text 0;*bad 0" build/perturb.exe -t -k $2 --styles -n 10 -s 1 < "$list"
 }
 styles_fuzz() {
 	list=build/jobs/fuzz_$1.lst
@@ -195,7 +195,7 @@ batches() {
 }
 {
 	n=0
-	while read -r dialect template style; do
+	while read -r dialect template style || [ -n "$dialect" ]; do
 		case "$dialect" in ''|'#'*) continue ;; esac
 		n=$((n + 1))
 		echo "row$n row $n $dialect $template $style"
@@ -223,5 +223,8 @@ if command -v node >/dev/null 2>&1; then ext=$(node editors/vscode/test.js "$PWD
 # the WebAssembly build (zig cc: it carries the WASI libc) against the command, for editors in a browser
 if command -v zig >/dev/null 2>&1; then
 	zig cc -target wasm32-wasi -mexec-model=reactor -std=c17 -Wall -Wextra -Werror -O2 -s -Iinclude -Isrc -o build/bombus.wasm tools/wasm.c $SRC
-	if command -v node >/dev/null 2>&1; then web=$(node editors/web/test.mjs build/bombus.wasm build/bombus.exe) || { echo "$web"; echo "web test: FAILED"; exit 1; }; echo "$web" | tail -1; else echo "web test: skipped (no node)"; fi
+	if command -v node >/dev/null 2>&1; then web=$(node editors/web/test.mjs build/bombus.wasm build/bombus.exe) || { echo "$web"; echo "web test: FAILED"; exit 1; }; echo "$web" | tail -1
+		node editors/web/playground.mjs build/bombus.wasm build/playground.html >/dev/null
+		page=$(node editors/web/playground.test.cjs build/playground.html) || { echo "$page"; echo "page test: FAILED"; exit 1; }; echo "$page" | tail -1
+	else echo "web test: skipped (no node)"; fi
 else echo "web build: skipped (no zig)"; fi

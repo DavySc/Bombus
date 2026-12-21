@@ -29,6 +29,10 @@
   "contributes": {
     "commands": [
       {
+        "command": "bombus.configureStyle",
+        "title": "Bombus: Configure Style"
+      },
+      {
         "command": "bombus.selectDialect",
         "title": "Bombus: Select SQL Dialect"
       },

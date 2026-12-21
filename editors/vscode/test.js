@@ -10,7 +10,7 @@ const EXT = path.join(__dirname, 'extension.js');
 
 class Position { constructor(l, c) { this.line = l; this.character = c; } translate(dl, dc) { return new Position(this.line + dl, this.character + dc); } }
 class Range { constructor(a, b) { this.start = a; this.end = b; } }
-const providers = {}, sets = new Map(), messages = [], commands = {}, watchers = [], opened = [], answers = [], picks = [];
+const providers = {}, sets = new Map(), messages = [], commands = {}, watchers = [], opened = [], answers = [], picks = [], panels = [];
 let settings = {};   // what the user set, over the defaults
 const base = { path: EXE, template: false, diagnostics: true, lint: true };
 const uri = f => ({ scheme: 'file', fsPath: f, toString: () => 'file://' + f });
@@ -37,9 +37,9 @@ const vscode = {
 		onDidChangeTextDocument: () => ({ dispose() {} }), onDidCloseTextDocument: () => ({ dispose() {} }),
 		onDidChangeConfiguration: () => ({ dispose() {} }), textDocuments: [],
 	},
-	StatusBarAlignment: { Left: 1, Right: 2 },
+	StatusBarAlignment: { Left: 1, Right: 2 }, ViewColumn: { Active: -1 },
 	commands: { registerCommand: (id, f) => (commands[id] = f, { dispose() {} }) },
-	window: { createStatusBarItem: () => ({ show() {}, hide() {}, dispose() {} }), onDidChangeActiveTextEditor: () => ({ dispose() {} }), activeTextEditor: undefined, showErrorMessage: ask, showInformationMessage: ask, showWarningMessage: ask,
+	window: { createStatusBarItem: () => ({ show() {}, hide() {}, dispose() {} }), onDidChangeActiveTextEditor: () => ({ dispose() {} }), activeTextEditor: undefined, createWebviewPanel: (id, title, column, options) => { const p = { options, sent: [], onDidDispose() {}, dispose() { p.gone = true; }, webview: { html: '', postMessage: m => p.sent.push(m), onDidReceiveMessage: f => { p.say = f; } } }; panels.push(p); return p; }, showErrorMessage: ask, showInformationMessage: ask, showWarningMessage: ask,
 		withProgress: (o, f) => f({ report() {} }, { onCancellationRequested: () => ({ dispose() {} }) }), showTextDocument: async () => ({}), showOpenDialog: async () => picks.shift(),
 		setStatusBarMessage: m => messages.push(m) },
 };
@@ -238,6 +238,40 @@ ext.activate({ subscriptions: [], workspaceState: { get: k => store[k], update: 
 	assert(messages.some(m => /from 200 files; the rest was left out/.test(m)), messages.join('\n'));
 	picks.push(undefined);   // canceled
 	await commands['bombus.deriveStyleFromFolder']();
+	// the style page: the open file and the bombus.toml go in, a bombus.toml comes out, never over one without asking
+	if (fs.existsSync(path.join(__dirname, '../../build/playground.html'))) {
+		put('ws/bombus.toml', 'dialect = "pg"\nkeyword-case = "upper"\n');
+		vscode.window.activeTextEditor = { document: doc(example, file) };
+		await commands['bombus.configureStyle']();
+		const page = panels.pop();
+		assert(page.options.enableScripts && !page.options.localResourceRoots.length);
+		const nonce = /script-src 'nonce-(\w+)' 'wasm-unsafe-eval'; worker-src blob:">/.exec(page.webview.html)[1];
+		assert(!/<script(?! nonce=")/.test(page.webview.html) && page.webview.html.split(`<script nonce="${nonce}"`).length === 4, 'every script has the nonce');
+		await page.say({ type: 'ready' });
+		assert.deepStrictEqual(page.sent, [{ type: 'open', name: path.basename(file), text: example, toml: 'dialect = "pg"\nkeyword-case = "upper"\n', dialect: 'pg', template: false }]);
+		const now = () => fs.readFileSync(path.join(ws, 'bombus.toml'), 'utf8');
+		await page.say({ type: 'save', toml: 'comma = "leading"\n' });
+		assert(/upper/.test(now()), 'not replaced without a yes');
+		answers.push('Replace');
+		await page.say({ type: 'save', toml: 'comma = "leading"\n' });
+		assert.strictEqual(now(), 'comma = "leading"\n');
+		for (const bad of [null, { type: 'save' }, { type: 'save', toml: 1 }, { type: 'run', toml: 'x' }]) await page.say(bad);
+		assert.strictEqual(now(), 'comma = "leading"\n');
+		if (process.platform !== 'win32') {   // a link out of the folder is neither read nor written
+			fs.rmSync(path.join(ws, 'bombus.toml'));
+			put('victim', 'precious');
+			fs.symlinkSync(path.join(ws, '..', 'victim'), path.join(ws, 'bombus.toml'));
+			await commands['bombus.configureStyle']();
+			const p2 = panels.pop();
+			await p2.say({ type: 'ready' });
+			assert.strictEqual(p2.sent[0].toml, '');
+			answers.push('Replace');
+			await p2.say({ type: 'save', toml: 'x' });
+			assert.strictEqual(fs.readFileSync(path.join(ws, '..', 'victim'), 'utf8'), 'precious');
+			answers.length = 0;
+		}
+		fs.rmSync(path.join(ws, 'bombus.toml'));
+	}
 	// the configuration in effect, with its sources
 	put('ws/bombus.toml', 'keyword-case = "upper"\n');
 	settings = { style: { 'indent.width': 2 } };

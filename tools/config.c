@@ -283,6 +283,7 @@ static char *real_dir(Cfg *c, const char *d)
 		char *s = strrchr(w, '/');
 		if (!s) cut = 0, w = keep_text(c, ".", 1);
 		else if (s == w) cut = 1, w[1] = 0;
+		else if (s - w == 2 && w[1] == ':' && w[3]) cut = 3, w[3] = 0;   /* C:/ is the root, C: the current directory there */
 		else cut = (size_t)(s - w), *s = 0;
 	}
 	size_t n = strlen(r);
@@ -345,6 +346,15 @@ static int is_file(const char *path)
 {
 	struct stat st;
 	return stat(path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG;
+}
+/* a configuration file, or a link to one that is not there: that is an error to report, not a file to pass over */
+static int is_config(const char *path)
+{
+#ifndef _WIN32
+	struct stat st;
+	if (stat(path, &st) && lstat(path, &st) == 0) return 1;
+#endif
+	return is_file(path);
 }
 
 /* ---- patterns ----
@@ -1035,7 +1045,7 @@ static void apply_file(Cfg *c, const File *f, const char *path, const Scope *for
 	apply(c, f->top.first);
 	for (const Scope *o = f->overrides; o; o = o->next) {
 		int on = o == force;
-		for (const Glob *g = o->files; g && !on && path; g = g->next) on = glob_match(g->pattern, 0, f->dir, path);
+		for (const Glob *g = o->files; g && !on && path && !force; g = g->next) on = glob_match(g->pattern, 0, f->dir, path);
 		if (on) apply(c, o->first);
 	}
 }
@@ -1050,6 +1060,11 @@ static int finish(Cfg *c, const BmOptions *base, CfgOptions *out)
 	c->unit_tab = is && !strcmp(is->value, "tab");
 	/* a tab-width said of another style (an editor's setting, .editorconfig) gives way to a stronger layer's tabs */
 	if (c->unit_tab && *tw && ((*tw)->layer < is->layer || (iw && (*tw)->layer < iw->layer))) *tw = NULL;
+	/* and the other way round: a file's tab-width holds against a weaker layer's tabs, or its width of an indent */
+	if (c->unit_tab && *tw && (*tw)->layer >= CFG_FILE) {
+		if (iw && iw->layer < CFG_FILE) c->v[slot_of("indent.width")] = NULL;
+		if (is->layer < CFG_FILE) c->v[slot_of("indent.style")] = NULL, c->unit_tab = 0;
+	}
 	for (int i = 0; i < n; i++) if (c->v[i]) bm_style_set(&out->style, slot_key(i), c->v[i]->value, NULL);
 	const Setting *d = c->v[n + S_DIALECT], *t = c->v[n + S_TEMPLATE];
 	if (d) out->opt.dialect = dialect_of(d->value);
@@ -1073,7 +1088,10 @@ static int resolve(Cfg *c, const char *path, const BmOptions *base, CfgOptions *
 	int inside = 1;
 	memset(c->v, 0, sizeof c->v);
 	c->used = NULL, c->nused_ec = 0;
-	if (path) abs = absolute(c, path, &dir);
+	if (path) {   /* a link to a file: the style is that of the file -w writes */
+		char *real = resolved(c, path);
+		abs = absolute(c, real ? real : path, &dir);
+	}
 	if (!dir || (path && !abs)) inside = 0;
 	else if (c->root && !under(c->root, dir)) inside = 0;
 	if (c->given) {
@@ -1084,7 +1102,7 @@ static int resolve(Cfg *c, const char *path, const BmOptions *base, CfgOptions *
 		static const char *const names[] = { "bombus.toml", ".bombus.toml" };
 		char *d = keep_text(c, dir, strlen(dir)), *f = NULL;
 		do {
-			for (int i = 0; i < 2 && !f; i++) if (!is_file(f = join(c, d, "/", names[i]))) f = NULL;
+			for (int i = 0; i < 2 && !f; i++) if (!is_config(f = join(c, d, "/", names[i]))) f = NULL;
 		} while (!f && !(c->root && !strcmp(c->root, d)) && go_up(d));
 		if (f) {
 			char *real = c->root ? resolved(c, f) : NULL;

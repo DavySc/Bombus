@@ -38,11 +38,11 @@ comma ends the line of the item before it [`comma`].
 
 | List | Vertical form |
 |---|---|
-| `select` at a line start | `select` (with `distinct`, `top n`) alone, items at +4 |
-| `select` of a subquery, after `(` | `select` alone, items at `select` + 4 |
+| `select` at a line start | `select` (with `distinct`, `top n`) alone, items at +4 [`lists.first-item`] |
+| `select` of a subquery, after `(` | `select` alone, items at `select` + 4 [`lists.first-item`] |
 | `declare` | first variable on the `declare` line, the rest aligned under it (+8) [`align.declare`]; or `declare` alone, every variable at +4, as written |
 | `update ... set` | `set first = ...,` then the rest aligned under the first (+4) [`align.set`] |
-| `group by`, `order by` | keyword alone, items at +4 |
+| `group by`, `order by` | keyword alone, items at +4 [`lists.first-item`] |
 | `values` row | `(` alone at the statement's column, items at +4, `)` alone |
 | insert column list over more lines | `(` alone on its line at the insert's column, one column per line at +4, `)` alone at the insert's column (a list written on one line stays on one line) |
 | routine parameters | `(` and `)` alone at the `create`'s column, each parameter at `create` + 3 [`align.routine-parameters`], `as` at the `create`'s column |
@@ -247,9 +247,20 @@ a join's.
 - The query after `and exists (` goes at its clause + 4 with `right`, and at the line of the `and` + 4 with
   the others, as after any `(` that ends its line.
 
+**The first item** [`lists.first-item = "same-line"`]: in a vertical `select`, `group by` or `order by` list
+the first item stands on the line of its keyword (after `distinct`, `top n`), in a subquery too, and the
+others line up under it: `select a,` / `       b`. A leading comma stands two left of that column, or at it,
+by `align.leading-comma`.
+- After a line comment behind the keyword the first item starts a line, and the items go at +4 as with
+  `own-line`.
+- It does not decide whether a list is vertical (the author does, or `lists.*`), and changes no other list:
+  `declare`, `set` and `exec` keep their forms.
+
 **Vertical lists** [`lists.* = "vertical"`]: a list of two items or more is one item per line whatever the
-author wrote; one item stays where it is. The query around it is then a query over more lines, and its
-clauses start lines.
+author wrote; one item stays where it is. A query with a vertical `select` or
+`group by` list, and an update with a vertical `set`, is then over more lines, so its clauses start lines. An
+`order by` stands after the query it orders: made vertical it starts a line itself, and a query written on one
+line before it stays on that line.
 - `lists.select`: every select, in a subquery too. `lists.order-by`: only a query's own, not that of
   `over (..)` or `within group (..)`. `lists.set`: a merge's too; the first assignment stays on the `set`
   line. `lists.declare`: the first variable stays where the author put it, on the `declare` line or under

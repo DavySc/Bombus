@@ -393,5 +393,6 @@ json c.json "len(d['left']) == d['findings'] == 1 and d['left'][0]['file'] == 'i
 "$BIN" --infer i/tsql/x.sql nope.sql > out 2> /dev/null; [ $? -eq 2 ] && [ ! -s out ] || bad "--infer with a missing file"
 : > empty.sql; refused "the examples hold no SQL" --infer empty.sql
 refused "not for a report" --infer -w i/x.md
-[ $fail -eq 0 ] && echo "cli config: all passed"
+[ -n "$PY" ] || [ "${REQUIRE_GOLDEN:-0}" != 1 ] || bad "no python for the JSON checks"
+[ $fail -eq 0 ] && echo "cli config: all passed$([ -n "$PY" ] || echo " (the JSON checks: SKIPPED, no python)")"
 exit $fail

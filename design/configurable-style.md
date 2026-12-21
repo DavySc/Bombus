@@ -1,6 +1,6 @@
 # Bombus: making the enforced style configurable
 
-Design only. Nothing in the repository was changed; this folder (`design/`) is untracked.
+The design, written before the code; "As implemented" says where the code differs.
 Based on HEAD `fde8bb0` (version 0.5.4). Everything stated about current behaviour was read in the
 sources or run against a build of HEAD; the experiments are in section 0.3 (their patch and samples are gone: the
 code and `tests/samples` replace them).
@@ -51,7 +51,7 @@ finding. Those take the strict value when the places against it are at most a fi
 
 | Design | Built |
 |---|---|
-| B.2: a short list; structure only through presets | More options, because examples show such styles and a derived style has to be able to say them: `comma`, `joins.on`, `align.conditions`, `align.join-conditions`, `align.join-on`, `align.nested-join`, `align.routine-parameters`, `align.declare`, `align.set`, `align.leading-comma`. All but `comma` and `joins.on` are advanced. |
+| B.2: a short list; structure only through presets | More options, because examples show such styles and a derived style has to be able to say them: `comma`, `joins.on`, `align.conditions`, `align.join-conditions`, `align.join-on`, `align.nested-join`, `align.routine-parameters`, `align.declare`, `align.set`, `align.leading-comma`, `lists.first-item`. All but `comma`, `lists.first-item` and `joins.on` are advanced. |
 | B.2, A.3 row 31, D.6 step 6: `comma = "leading"` and `conditions = "indent"` are reserved and rejected | Both exist (the second as `align.conditions = "indent"`, beside `"right"` and `"under"`). The verdict for a leading comma is `V_LEAD`; the comma is the anchor of its item's line (`bm_lead_comma`). |
 | A.4: a second preset, `block` | Not built. The `align.*` options say what it would have said. One preset, `bombus`. |
 | A.4: alignment columns are fixed | Options of 0 to 12 columns, kept apart from `indent.width`: they do not scale with it. |

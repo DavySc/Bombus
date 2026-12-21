@@ -22,7 +22,9 @@ through the caller's allocator.
 
 ## Configuration
 
-Give examples, get a configuration, tweak it:
+In VS Code run **Bombus: Configure Style**: a page that derives the style from the open file, shows it on other
+SQL, and lets you tweak it before it writes `bombus.toml` (`build/playground.html` is the same page for a browser).
+On the command line, give examples, get a configuration, tweak it:
 
     bombus --infer good/*.sql > bombus.toml
 

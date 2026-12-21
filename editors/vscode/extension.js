@@ -26,12 +26,12 @@ function bundledOnce() {
 	return file;
 }
 
-// Windows looks for a bare program name in the working directory first, and that is a workspace folder
-// here: PATH alone decides which bombus runs
+// a bare program name is looked up here, in the absolute directories of PATH alone: Windows looks in the working
+// directory first, a relative or empty PATH entry (`.:`) means it elsewhere, and that is a workspace folder here
 function onPath(name) {
-	if (process.platform !== 'win32' || /[\\/]/.test(name)) return name;
+	if (path.isAbsolute(name)) return name;
 	for (const dir of (process.env.PATH || '').split(path.delimiter).filter(d => path.isAbsolute(d)))
-		for (const ext of ['', '.exe', '.com']) { const f = path.join(dir, name + ext); if (fs.statSync(f, { throwIfNoEntry: false })?.isFile()) return f; }
+		for (const ext of process.platform === 'win32' ? ['', '.exe', '.com'] : ['']) { const f = path.join(dir, name + ext); if (fs.statSync(f, { throwIfNoEntry: false })?.isFile()) return f; }
 	throw new Error(`${name} is not on PATH`);
 }
 
@@ -355,6 +355,7 @@ async function save(doc, folder) {
 	const file = path.join(folder, 'bombus.toml');
 	let flag = 'wx';
 	if (fs.existsSync(file)) {
+		if (!inside(file, folder)) { vscode.window.showErrorMessage(`Bombus: ${file} is a link that leaves the folder; not replaced`); return; }
 		if (await vscode.window.showWarningMessage(`${file} exists. Replace it?`, { modal: true }, 'Replace') !== 'Replace') return;
 		flag = 'w';
 	}
@@ -445,6 +446,42 @@ async function deriveFromFolder() {
 		{ files, cwd: dir, folder: own && own.uri.scheme === 'file' ? own.uri.fsPath : folderOf(), note: more ? ` (from ${plural(files.length, 'file')}; the rest was left out)` : ` (from ${plural(files.length, 'file')})` });
 }
 
+// ---- the style page (editors/web/playground.html, built into one file) in a panel ----
+
+let panel;
+function stylePage() {
+	const file = [path.join(__dirname, 'playground.html'), path.join(__dirname, '../../build/playground.html')].find(f => fs.existsSync(f));
+	if (!file) throw new Error('playground.html is not in this package');
+	const nonce = require('crypto').randomBytes(16).toString('hex');
+	// the page's own scripts and its wasm, a worker made of them, and nothing from anywhere else
+	const csp = `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}' 'wasm-unsafe-eval'; worker-src blob:`;
+	return fs.readFileSync(file, 'utf8').replace('<head>', () => `<head>\n<meta http-equiv="Content-Security-Policy" content="${csp}">`).replace(/<script(?=[ >])/g, `<script nonce="${nonce}"`);
+}
+// the open file as the example and the workspace's bombus.toml, when there are any; the page writes the file, on asking
+async function configureStyle() {
+	const ed = vscode.window.activeTextEditor, doc = ed && handles(ed.document) ? ed.document : undefined;
+	const folder = folderOf(doc), file = folder && path.join(folder, 'bombus.toml');
+	let html;
+	try { html = stylePage(); } catch (e) { vscode.window.showErrorMessage(`Bombus: ${e.message}`); return; }
+	const open = { type: 'open', name: '', text: '', toml: '', dialect: 'tsql', template: false };
+	if (doc) {
+		const mode = await modeFor(doc), text = doc.getText();
+		open.dialect = mode[mode.indexOf('--dialect') + 1], open.template = mode.includes('-t');
+		if (text.trim() && text.length <= 1e6) open.name = path.basename(doc.uri.fsPath || 'Example'), open.text = text;
+	}
+	try { if (file && inside(file, folder) && fs.statSync(file).size <= 65536) open.toml = fs.readFileSync(file, 'utf8'); } catch { /* there is none */ }
+	if (panel) panel.dispose();
+	const own = panel = vscode.window.createWebviewPanel('bombus.style', 'Bombus style', vscode.ViewColumn.Active, { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [] });
+	own.onDidDispose(() => { if (panel === own) panel = undefined; });
+	own.webview.onDidReceiveMessage(async m => {
+		if (m && m.type === 'ready') own.webview.postMessage(open);
+		else if (m && m.type === 'save' && typeof m.toml === 'string' && m.toml.length <= 65536) {
+			if (folder) await save({ getText: () => m.toml }, folder); else await openText(m.toml);
+		}
+	});
+	own.webview.html = html;
+}
+
 async function showConfig() {
 	const ed = vscode.window.activeTextEditor;
 	if (!ed) return;
@@ -472,6 +509,7 @@ function activate(context) {
 		vscode.commands.registerCommand('bombus.deriveStyle', deriveFromFile),
 		vscode.commands.registerCommand('bombus.deriveStyleFromFolder', deriveFromFolder),
 		vscode.commands.registerCommand('bombus.showConfiguration', showConfig),
+		vscode.commands.registerCommand('bombus.configureStyle', configureStyle),
 		vscode.window.onDidChangeActiveTextEditor(showDialect),
 		vscode.languages.registerDocumentFormattingEditProvider(sql, { provideDocumentFormattingEdits: doc => format(doc) }),
 		vscode.languages.registerDocumentRangeFormattingEditProvider(sql, { provideDocumentRangeFormattingEdits: (doc, range) => format(doc, range) }),

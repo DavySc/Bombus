@@ -5,220 +5,265 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <!-- the source: playground.mjs inlines index.mjs and the wasm where the marks below are -->
 <title>Bombus style playground</title>
+<meta name="claude:search" content="A playground for the code style of Bombus, a SQL formatter for T-SQL, PostgreSQL and Db2. Paste well laid out SQL, start from a bombus.toml, or pick between two snippets; it finds the style, shows other SQL in it and writes the config file. Honey yellow with a white and a black sheet of code and a bumblebee.">
+<meta name="claude:viewport-fit-sides" content="cover">
 <meta name="description" content="Derive a SQL code style from examples, from a bombus.toml or by picking, and tweak it with a live preview.">
 <style>
 :root {
 	color-scheme: light dark;
-	--bg: light-dark(#fff, #131311); --ink: light-dark(#141412, #f1f0ea); --soft: light-dark(#5b5a53, #aeaca1);
-	--line: light-dark(#d9d8d0, #3a3933); --field: light-dark(#f5f5f1, #1d1d1a); --edge: light-dark(#8a8980, #7b7970);
-	--bee: #ffd21f; --on-bee: #141412;
-	--mark: light-dark(#fff0a8, #4a3f0c); --gone: light-dark(#ecece6, #2a2925);
-	--bad: light-dark(#b3261e, #ff9a8f);
-	--sans: "Archivo", "Helvetica Neue", Helvetica, Arial, system-ui, sans-serif;
-	--mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+	--honey: light-dark(#ffc629, #e0a100); --on-honey: #17140d;
+	--bg: light-dark(#ffffff, #14120d); --ink: light-dark(#17140d, #f6f1e4); --soft: light-dark(#625c4e, #b3ab98);
+	--line: light-dark(#e6e2d8, #34302660); --field: light-dark(#f6f4ee, #211e17); --edge: light-dark(#8f8877, #7d7564);
+	--coat: #17140d; --coat-ink: #f8f3e6; --coat-soft: #a59d8a; --coat-line: #37321f;
+	--bad: light-dark(#b23a12, #ff9d76);
+	--sans: ui-rounded, "SF Pro Rounded", "Avenir Next", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+	--mono: ui-monospace, "SF Mono", "Cascadia Code", "JetBrains Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+	--pad-l: max(4vw, 16px, env(safe-area-inset-left, 0px)); --pad-r: max(4vw, 16px, env(safe-area-inset-right, 0px));
 }
 :root[data-theme=light] { color-scheme: light }
 :root[data-theme=dark] { color-scheme: dark }
 * { box-sizing: border-box; min-width: 0 }
 [hidden] { display: none !important }
-body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 var(--sans); overflow-x: clip }
-header, main, footer { padding-left: max(3vw, 16px, env(safe-area-inset-left, 0px)); padding-right: max(3vw, 16px, env(safe-area-inset-right, 0px)) }
-header { color-scheme: light; background: var(--bee); color: var(--on-bee); padding-block: 22px 20px; display: flex; flex-wrap: wrap; gap: 16px 40px; align-items: end; justify-content: space-between }
-h1 { margin: 0; font-size: clamp(30px, 4vw, 44px); line-height: 1.05; font-weight: 800; letter-spacing: -.02em }
-header p { margin: 6px 0 0; max-width: 62ch }
-.modes { display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center }
-h2 { margin: 0; font-size: 22px; line-height: 1.2; font-weight: 800; letter-spacing: -.01em }
-h3 { margin: 26px 0 4px; font-size: 16px; font-weight: 700 }
-p { margin: 8px 0; max-width: 70ch }
+body { margin: 0; padding: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 var(--sans); overflow-x: clip }
+h1, h2, h3 { line-height: 1.12; letter-spacing: -.015em; text-wrap: balance }
+h2 { margin: 0; font-size: clamp(24px, 2.6vw, 32px); font-weight: 700 }
+h3 { margin: 28px 0 4px; font-size: 18px; font-weight: 700 }
+p { margin: 8px 0; max-width: 68ch }
 .soft { color: var(--soft) }
 small, .small { font-size: 14px }
+code, pre, textarea { font-family: var(--mono); font-variant-ligatures: none }
 code { font-size: .92em; overflow-wrap: anywhere }
 
-main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto auto 1fr; gap: 28px 40px; padding-block: 24px 60px; max-width: 1680px; margin-inline: auto }
-#ways { grid-column: 1 } #options { grid-column: 1 } #compare { grid-column: 1 }
-#result { grid-column: 2; grid-row: 1 / span 3 }
-#result > div { position: sticky; top: 16px; display: flex; flex-direction: column; max-height: calc(100vh - 32px) }
+/* the honey: the title, the two sheets, the style in words */
+.stage { color-scheme: light; background: var(--honey); color: var(--on-honey); padding-left: var(--pad-l); padding-right: var(--pad-r);
+	margin-top: calc(-1 * env(safe-area-inset-top, 0px)); padding-top: calc(env(safe-area-inset-top, 0px) + 18px); padding-bottom: 34px }
+.stage > *, main > *, footer > * { max-width: 1480px; margin-inline: auto }
+header { display: flex; flex-wrap: wrap; gap: 6px 28px; align-items: center; justify-content: space-between; margin-bottom: 16px }
+.brand { display: flex; gap: 14px; align-items: center }
+.brand svg { width: 88px; height: 69px; flex: none; overflow: visible }
+h1 { margin: 0; font-size: clamp(26px, 3vw, 38px); font-weight: 750 }
+.brand p { margin: 2px 0 0; max-width: none }
+.modes { display: flex; flex-wrap: wrap; gap: 4px 18px; align-items: center }
+.sheets { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); height: clamp(480px, 66vh, 760px); border-radius: 14px; overflow: hidden; box-shadow: 0 2px 0 #0002, 0 18px 40px -18px #5a3c0066 }
+.sheet { display: flex; flex-direction: column; padding: 8px 18px 18px }
+#ways { background: #fff; color: #17140d; color-scheme: light; --bg: #fff; --ink: #17140d; --soft: #625c4e; --field: #f6f4ee; --bad: #b23a12; --edge: #8f8877; --line: #e6e2d8 }
+#result { background: var(--coat); color: var(--coat-ink); color-scheme: dark; --bg: #17140d; --ink: #f8f3e6; --soft: #a59d8a; --field: #17140d; --edge: #6d6552; --line: #37321f; --bad: #ff9d76 }
+.sheet [role=tabpanel] { flex: 1; padding-top: 12px; min-height: 0; display: flex; flex-direction: column; gap: 8px; overflow: auto }
+#way-examples, #way-file, #out-preview, #out-config { overflow: hidden }
 
 button, select, input, textarea { font: inherit; color: inherit }
-button { cursor: pointer; min-height: 44px; padding: 8px 16px; border: 1.5px solid var(--ink); border-radius: 4px; background: transparent; font-weight: 600 }
-button:hover { background: var(--mark) }
-button.main { background: var(--ink); color: var(--bg) }
-button.main:hover { opacity: .85 }
-button.link { border: 0; padding: 8px 4px; text-decoration: underline; text-underline-offset: 3px }
-select, input[type=number] { min-height: 44px; padding: 6px 10px; border: 1.5px solid var(--edge); border-radius: 4px; background: var(--bg) }
-header select { background: transparent; border-color: var(--on-bee); color: var(--on-bee) }
-header option { background: #fff; color: #141412 }
-input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--ink); margin: 0 }
-header input[type=checkbox] { accent-color: var(--on-bee) }
+button { cursor: pointer; min-height: 44px; padding: 8px 16px; border: 1.5px solid var(--edge); border-radius: 10px; background: transparent; font-weight: 600 }
+button:hover { border-color: currentColor }
+button.main { background: var(--honey); color: var(--on-honey); border-color: var(--honey) }
+button.link { border: 0; padding: 8px 4px; text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px }
+button.link:hover { text-decoration-thickness: 2px }
+select, input[type=number] { min-height: 44px; padding: 6px 10px; border: 1.5px solid var(--edge); border-radius: 10px; background: var(--bg) }
+.stage header select { background: #fff6d8; border-color: #17140d }
+input[type=checkbox] { width: 20px; height: 20px; accent-color: #17140d; margin: 0 }
+#result input[type=checkbox] { accent-color: var(--honey) }
 label.check { display: inline-flex; gap: 8px; align-items: center; min-height: 44px; cursor: pointer }
-:focus-visible { outline: 3px solid light-dark(#0a58ca, #8ab8ff); outline-offset: 2px }
-header :focus-visible { outline-color: var(--on-bee) }
-code, pre, textarea { font-family: var(--mono) }
-textarea { display: block; width: 100%; min-height: 260px; padding: 12px; border: 1.5px solid var(--edge); border-radius: 4px; background: var(--field); font-size: 16px; line-height: 1.45; tab-size: 4; white-space: pre; overflow: auto; resize: vertical }
+:focus-visible { outline: 3px solid light-dark(#1256c4, #8fbaff); outline-offset: 2px }
+textarea { font-family: var(--mono); display: block; width: 100%; padding: 4px 0; border: 0; background: transparent; font-size: 16px; line-height: 1.55; tab-size: 4; white-space: pre; overflow: auto; resize: none; flex: 1; min-height: 120px; border-radius: 4px }
 @media (min-width: 900px) { textarea { font-size: 14px } }
-.over { outline: 3px dashed var(--ink); outline-offset: 3px }
+.over { outline: 3px dashed var(--on-honey); outline-offset: -3px }
 
-.tabs { display: flex; gap: 4px; border-bottom: 2px solid var(--ink); overflow-x: auto; flex: none; padding-top: 3px }
-.tabs button { flex: none; border: 0; border-radius: 4px 4px 0 0; padding: 10px 16px }
-.tabs button[aria-selected=true] { background: var(--ink); color: var(--bg) }
-.tabs :focus-visible { outline-offset: -4px }
-[role=tabpanel] { padding-top: 14px }
-.row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center }
+.tabs { display: flex; gap: 22px; overflow-x: auto; flex: none; padding-inline: 2px }
+.tabs button { flex: none; border: 0; border-radius: 0; padding: 10px 0 8px; font-size: 17px; color: var(--soft); border-bottom: 4px solid transparent }
+.tabs button[aria-selected=true] { color: var(--ink); border-color: var(--honey) }
+.tabs :focus-visible { outline-offset: -3px }
+.row { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; flex: none }
 .row.between { justify-content: space-between }
-.chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 }
-.chips button { min-height: 44px; padding: 6px 12px; border-color: var(--edge); font-weight: 500; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-.chips button[aria-pressed=true] { border-color: var(--ink); box-shadow: inset 0 -3px var(--bee) }
-.say { margin: 14px 0 0; padding: 12px 14px; background: var(--field); border-radius: 4px; max-width: none }
-.say strong { font-weight: 800 }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; flex: none; max-height: 98px; overflow: auto }
+.chips button { padding: 6px 12px; font-weight: 500; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.chips button[aria-pressed=true] { background: var(--honey); border-color: var(--honey); color: var(--on-honey); font-weight: 600 }
+.say { font-size: 14px; line-height: 1.45; flex: none; max-height: 34%; overflow: auto; max-width: none; margin: 0; border-top: 1px solid var(--line); padding-top: 8px }
+.say strong { font-weight: 700 }
 .error { color: var(--bad); font-weight: 600 }
-.places { margin: 8px 0 0; padding: 0; list-style: none; font-size: 14px }
-.places li { padding: 5px 0; border-top: 1px solid var(--line) }
-.places button { min-height: 32px; padding: 2px 6px 2px 0; font-size: 14px }
+.places { margin: 4px 0 0; padding: 0; list-style: none }
+.places button { min-height: 32px; padding: 2px 8px 2px 0; font-size: 14px }
+.hint { font-size: 14px; color: var(--soft); margin: 4px 0 0; flex: none; max-width: none }
 
-pre { margin: 0; font-size: 13.5px; line-height: 1.5; tab-size: var(--tab, 4) }
-pre .l { display: block; min-height: 1.5em; padding: 0 12px 0 24px; position: relative }
-pre .l::before { position: absolute; left: 8px; content: ""; color: var(--soft) }
-pre .new { background: var(--mark) } pre .new::before { content: "+" }
-pre .old { background: var(--gone); color: var(--soft); text-decoration: line-through } pre .old::before { content: "-"; text-decoration: none }
-pre .tab { background: linear-gradient(var(--edge), var(--edge)) 2px 50% / calc(100% - 6px) 1px no-repeat }
+pre { margin: 0; font-size: 14px; line-height: 1.55; tab-size: var(--tab, 4) }
 pre > code { display: inline-block; min-width: 100%; font-size: inherit; overflow-wrap: normal }
-.sheet { overflow: auto; background: var(--field); border-radius: 4px; padding-block: 10px; flex: 1 1 auto; min-height: 180px }
-#result [role=tabpanel] { display: flex; flex-direction: column; gap: 10px; min-height: 0 }
-#other { min-height: 120px; flex: none }
+pre .l { display: block; min-height: 1.55em; padding: 0 14px 0 14px; position: relative }
+pre .l::before { position: absolute; left: 6px; content: "" }
+pre .new::before { content: ""; left: 0; top: .25em; bottom: .25em; width: 4px; border-radius: 2px; background: var(--honey) }
+pre .old { color: var(--soft); text-decoration: line-through; opacity: .75 }
+pre .tab { background: linear-gradient(var(--edge), var(--edge)) 2px 50% / calc(100% - 6px) 1px no-repeat }
+.code { overflow: auto; flex: 1 1 auto; min-height: 120px }
+.code .k { color: #ffcf4d } .code .s { color: #f3a27a } .code .f { color: #9bd3c0 } .code .c { color: #a59d8a } .code .n { color: #f3a27a }
+.duel .k { color: #17140d; font-weight: 700 } .duel .s, .duel .n { color: #a2380f } .duel .f { color: #1d6652 } .duel .c { color: #625c4e }
+#other { flex: 0 0 110px; border: 1.5px solid var(--edge); border-radius: 10px; padding: 8px 10px }
 
-.duel { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px }
-.duel button { display: flex; flex-direction: column; align-items: stretch; text-align: left; padding: 0; border-width: 2px; border-color: var(--edge); overflow: hidden; font-weight: 400 }
-.duel button:hover, .duel button:focus-visible { border-color: var(--ink); background: transparent }
-.duel button:hover .name { background: var(--bee); color: var(--on-bee) }
-.duel .name { display: block; padding: 10px 12px; font-weight: 700; border-bottom: 1px solid var(--line) }
-.duel pre .l { padding-left: 12px } .duel pre .l::before { content: none }
-.duel pre { overflow: auto; padding-block: 10px; background: var(--field); flex: 1; font-size: 13px }
-.picked { margin: 0; padding: 0; list-style: none; font-size: 14px }
-.picked li { padding: 4px 0; border-top: 1px solid var(--line) }
+/* the style in words */
+.foot { display: flex; gap: 12px 24px; align-items: flex-start }
+.foot > .words { flex: 1 }
+#host-save { flex: none; margin-top: 22px; background: #17140d; color: #fff; border-color: #17140d; padding-inline: 22px; font-size: 17px }
+#host-save:hover { background: #3a3220 }
+.words { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 10px; margin-top: 22px }
+.words h2 { margin-right: 8px }
+.words button { min-height: 44px; border: 0; border-radius: 999px; background: #17140d; color: #ffe9a8; padding: 8px 18px; font-size: 17px; font-weight: 600 }
+.words button:hover { background: #3a3220 }
+.words button.guess { background: transparent; color: inherit; box-shadow: inset 0 0 0 1.5px #17140d }
+.words p { margin: 0; font-size: 17px }
 
-.opt { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 20px; padding: 12px 0; border-top: 1px solid var(--line); align-items: center }
-.opt .key { font: 600 14px var(--mono); overflow-wrap: anywhere }
-.opt .doc { font-size: 14px; color: var(--soft); max-width: 60ch }
-.opt .why { grid-column: 1 / -1; font-size: 14px; display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; min-height: 24px }
+/* the bee works while the style is being found */
+@keyframes flap { to { transform: scaleY(.55) } }
+@keyframes hover { 50% { transform: translateY(-5px) rotate(-3deg) } }
+.wing { transform-box: fill-box; transform-origin: 50% 100% }
+@media (prefers-reduced-motion: no-preference) {
+	.busy .wing { animation: flap .07s infinite alternate linear } .busy .bee { animation: hover .7s infinite ease-in-out }
+	button, .words button { transition: background-color .12s, border-color .12s }
+}
+
+/* picking */
+.duel { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; flex: 1; min-height: 190px }
+.duel button { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; text-align: left; padding: 0; border: 2px solid var(--line); border-radius: 12px; overflow: hidden; font-weight: 400; background: #fff }
+.duel button:hover, .duel button:focus-visible { border-color: #17140d }
+.duel button:hover .name { background: var(--honey) }
+.duel .name { display: block; padding: 9px 14px; font-weight: 700; background: var(--field) }
+.duel pre { overflow: auto; padding-block: 10px; flex: 1; font-size: 13px }
+.duel pre .l { padding: 0 14px } .duel pre .new::before { left: 5px }
+#question { display: flex; flex-direction: column; gap: 6px; min-height: 100% }
+#question h2 { font-size: 22px; outline-offset: 4px } #question p { margin: 0 } #question h3 { margin: 6px 0 0; font-size: 15px }
+.picked { margin: 0; padding: 0; list-style: none; font-size: 13px; display: flex; flex-wrap: wrap; gap: 2px 16px }
+
+/* the options */
+main { padding: 44px var(--pad-r) 56px var(--pad-l) }
+main section + section { margin-top: 48px }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 30px 36px; margin-top: 20px }
+.opt { display: flex; flex-direction: column; align-items: flex-start; gap: 6px }
+.opt .title { font-size: 17px; font-weight: 700; line-height: 1.25 }
+.opt.set .title { background: linear-gradient(var(--honey), var(--honey)) 0 100% / 100% 5px no-repeat; padding-bottom: 4px }
+.opt .key { font: 500 13px var(--mono); color: var(--soft); overflow-wrap: anywhere; display: block; margin-top: 2px }
+.opt .doc { font-size: 14px; color: var(--soft); line-height: 1.4; order: 4 }
+.opt .why { font-size: 14px; display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: center; min-height: 22px; order: 3 }
 .why:empty { display: none !important }
-.opt.set .key::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 7px; background: var(--bee); border: 1.5px solid var(--ink); vertical-align: -1px }
-.meter { width: 90px; height: 10px; display: flex; border: 1px solid var(--ink); flex: none }
-.meter i { background: var(--ink); height: 100% }
 .why .off { font-weight: 700; color: var(--bad) }
 .why button { min-height: 32px; padding: 2px 4px; font-size: 14px }
-.seg { display: inline-flex; flex-wrap: wrap; border: 1.5px solid var(--edge); border-radius: 4px; margin: 0; padding: 0 }
-.seg label { position: relative; display: grid; place-items: center; min-height: 41px; padding: 4px 11px; cursor: pointer; font-size: 14px }
-.seg label + label { border-left: 1px solid var(--line) }
+.meter { display: inline-flex; gap: 2px }
+.meter i { width: 11px; height: 12px; background: var(--honey); clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%) }
+.meter i.no { background: var(--bad) }
+.seg { display: inline-flex; flex-wrap: wrap; border: 0; border-radius: 10px; margin: 0; padding: 3px; background: var(--field); gap: 2px }
+.seg label { position: relative; display: grid; place-items: center; min-height: 40px; padding: 4px 13px; cursor: pointer; font-size: 15px; border-radius: 8px; color: var(--soft) }
+.seg label:hover { color: var(--ink) }
 .seg input { position: absolute; inset: 0; opacity: 0; margin: 0; width: 100%; height: 100%; cursor: pointer }
 .seg label:has(:checked) { background: var(--ink); color: var(--bg); font-weight: 600 }
-.seg label:has(:focus-visible) { outline: 3px solid light-dark(#0a58ca, #8ab8ff); outline-offset: 2px; z-index: 1 }
-input[type=number] { width: 92px }
-details { border-top: 2px solid var(--ink); margin-top: 24px }
-summary { cursor: pointer; font-size: 18px; font-weight: 800; padding: 12px 0; min-height: 44px }
+.seg label:has(:focus-visible) { outline: 3px solid light-dark(#1256c4, #8fbaff); outline-offset: 2px }
+input[type=number] { width: 88px; font-size: 17px; font-weight: 600 }
+details { margin-top: 40px; border-top: 1px solid var(--line) }
+summary { cursor: pointer; font-size: 22px; font-weight: 700; padding: 16px 0; min-height: 44px }
 summary small { font-weight: 400; color: var(--soft); margin-left: 8px }
-table { border-collapse: collapse; width: 100%; font-size: 14px; margin-top: 10px }
-th, td { text-align: left; padding: 7px 10px 7px 0; border-top: 1px solid var(--line); vertical-align: top }
-thead th { border-top: 0 } tbody th { font: 500 13px var(--mono); overflow-wrap: anywhere }
-td.differs { font-weight: 700; box-shadow: inset 0 -3px var(--bee) }
+.scroll { overflow-x: auto }
+table { border-collapse: collapse; width: 100%; font-size: 15px; margin-top: 14px }
+th, td { text-align: left; padding: 9px 12px 9px 0; border-top: 1px solid var(--line); vertical-align: top }
+thead th { border-top: 0; font-weight: 700 } tbody th { font-weight: 500 }
+td.differs { font-weight: 700; background: linear-gradient(var(--honey), var(--honey)) 0 100% / calc(100% - 12px) 3px no-repeat }
 tfoot th, tfoot td { border-top: 2px solid var(--ink); font-weight: 700 }
-footer { padding-block: 0 40px; font-size: 14px; color: var(--soft) }
-#busy { font-weight: 400; color: var(--soft) }
+footer { padding: 0 var(--pad-r) 40px var(--pad-l); font-size: 14px; color: var(--soft) }
 
 @media (max-width: 899px) {
-	main { display: flex; flex-direction: column; gap: 30px }
-	#result > div { position: static; max-height: none }
-	.sheet { max-height: 60vh }
+	.sheets { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; height: auto }
+	.sheet { height: 520px }
+	.brand svg { width: 58px; height: 46px }
 }
 @media (max-width: 560px) {
-	.duel { grid-template-columns: minmax(0, 1fr) }
-	.opt { grid-template-columns: minmax(0, 1fr); justify-items: start }
-	.tabs { gap: 0 } .tabs button { padding: 10px 9px }
-	textarea { min-height: 220px }
-	th, td { font-size: 13px; padding-right: 6px } tbody th { font-size: 12px }
+	.foot { flex-direction: column } #host-save { margin-top: 0 }
+	.stage { padding-bottom: 26px }
+	.brand p { font-size: 15px; line-height: 1.35 }
+	.sheet { padding-inline: 14px; height: 500px } #ways { height: 540px }
+	.duel { grid-template-columns: minmax(0, 1fr); flex: none }
+	.tabs { gap: 16px } .tabs button { font-size: 15.5px }
+	.words button { font-size: 15.5px; padding: 6px 14px } .words p { font-size: 15.5px }
+	th, td { font-size: 14px; padding-right: 6px }
 }
-@media (prefers-reduced-motion: no-preference) { .duel button, .duel .name { transition: background-color .12s, border-color .12s } }
 </style>
 </head>
 <body>
+<div class="stage" id="stage">
 <header>
-	<div>
-		<h1>Bombus style playground</h1>
-		<p>Show it SQL laid out the way you like, and get the <code>bombus.toml</code> that formats everything else that way.</p>
+	<div class="brand">
+		<svg viewBox="0 0 84 66" aria-hidden="true"><g class="bee">
+			<g fill="#fffaf0" stroke="#17140d" stroke-width="1.8"><g transform="rotate(-38 34 28)"><ellipse class="wing" cx="34" cy="14" rx="8" ry="14"/></g><g transform="rotate(12 44 28)"><ellipse class="wing" cx="44" cy="13" rx="10" ry="15"/></g></g>
+			<path d="M30 60l-3 5M42 61v5M54 59l4 5" stroke="#17140d" stroke-width="2.2" stroke-linecap="round"/>
+			<clipPath id="body"><path d="M8 45C5 33 18 24 38 24s33 8 34 20c0 6-4 9-9 10-6 5-14 8-24 8C22 62 11 56 8 45Z"/></clipPath>
+			<g clip-path="url(#body)"><path fill="#17140d" d="M0 0h84v66H0z"/><path d="M17 22q-9 20-1 44H0V22Z" fill="#fffaf0"/><path d="M32 20q-8 22 0 46h-8q-8-24 0-46Z" fill="#f29f05"/><path d="M60 20q8 20-2 46h-9q9-24 2-46Z" fill="#f29f05"/><path d="M5 52q32 14 68-4v18H5Z" fill="#000" fill-opacity=".22"/><path d="M14 33q20-9 44-4" fill="none" stroke="#fff" stroke-opacity=".28" stroke-width="3" stroke-linecap="round"/></g>
+			<circle cx="67" cy="41" r="2.3" fill="#fffaf0"/><path d="M64 28q3-8 9-8M69 31q5-6 10-4" fill="none" stroke="#17140d" stroke-width="2" stroke-linecap="round"/></g></svg>
+		<div><h1>Bombus style playground</h1><p>Show it SQL laid out the way you like. It works out your style and lays out everything else that way.</p></div>
 	</div>
 	<div class="modes">
 		<label>Dialect <select id="dialect"><option value="tsql">T-SQL</option><option value="pg">PostgreSQL</option><option value="db2">Db2 for i</option></select></label>
 		<label class="check"><input type="checkbox" id="template"> Code-generator template</label>
 	</div>
 </header>
-<main>
-	<section id="ways" aria-label="Ways in">
+<div class="sheets">
+	<section id="ways" class="sheet" aria-label="Ways in">
 		<div class="tabs" role="tablist" aria-label="How to make the style">
-			<button role="tab" id="tab-examples" aria-controls="way-examples">From examples</button>
+			<button role="tab" id="tab-examples" aria-controls="way-examples">Show examples</button>
+			<button role="tab" id="tab-pick" aria-controls="way-pick">Pick</button>
 			<button role="tab" id="tab-file" aria-controls="way-file">From a file</button>
-			<button role="tab" id="tab-pick" aria-controls="way-pick">By picking</button>
 		</div>
 		<div role="tabpanel" id="way-examples" aria-labelledby="tab-examples">
-			<p>Paste SQL that is laid out well, or drop <code>.sql</code> files here. More examples show more options.</p>
-			<div class="chips" id="examples" role="group" aria-label="Examples"></div>
-			<textarea id="example" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Well formatted SQL"></textarea>
-			<div class="row between" style="margin-top:8px">
-				<div class="row"><button id="add">Add an example</button><button id="open">Open files</button><button class="link" id="remove">Remove this one</button><input type="file" id="files" accept=".sql,.txt" multiple hidden></div>
-				<label class="small">Try one of ours <select id="demo"></select></label>
+			<div class="row between">
+				<div class="row"><button class="link small" id="open">Open files</button><button class="link small" id="add">Add another</button><button class="link small" id="remove">Remove this one</button><input type="file" id="files" accept=".sql,.txt" multiple hidden></div>
+				<label class="small">Try <select id="demo"></select></label>
 			</div>
+			<div class="chips" id="examples" role="group" aria-label="Examples"></div>
+			<textarea id="example" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Well formatted SQL" placeholder="Paste SQL that is laid out well, or drop .sql files here"></textarea>
 			<div class="say" id="derived" aria-live="polite"></div>
-		</div>
-		<div role="tabpanel" id="way-file" aria-labelledby="tab-file" hidden>
-			<p>Start from a style, or paste the <code>bombus.toml</code> you have.</p>
-			<div class="chips" id="presets" role="group" aria-label="Styles to start from"></div>
-			<textarea id="toml" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="bombus.toml"></textarea>
-			<div class="say" id="read" aria-live="polite"></div>
 		</div>
 		<div role="tabpanel" id="way-pick" aria-labelledby="tab-pick" hidden>
 			<div id="question"></div>
 		</div>
-	</section>
-
-	<section id="result" aria-label="Result">
-		<div>
-			<div class="tabs" role="tablist" aria-label="Result">
-				<button role="tab" id="tab-preview" aria-controls="out-preview">Preview</button>
-				<button role="tab" id="tab-config" aria-controls="out-config">bombus.toml</button>
-			</div>
-			<div role="tabpanel" id="out-preview" aria-labelledby="tab-preview">
-				<div class="row between">
-					<label>Of <select id="source"><option value="example">my example</option><option value="sample">the built-in sample</option><option value="other">other SQL</option></select></label>
-					<label class="check"><input type="checkbox" id="originals"> Show the original lines</label>
-				</div>
-				<textarea id="other" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Other SQL to format" placeholder="Paste SQL to see it in this style" hidden></textarea>
-				<div class="row between"><span id="changed" class="small" aria-live="polite"></span><button class="link small" id="copy-sql">Copy the SQL</button></div>
-				<div class="sheet" tabindex="0" role="region" aria-label="Formatted SQL"><pre><code id="preview"></code></pre></div>
-			</div>
-			<div role="tabpanel" id="out-config" aria-labelledby="tab-config" hidden>
-				<div class="row"><button class="main" id="copy">Copy</button><button id="download">Download bombus.toml</button><span class="small" id="copied" role="status"></span></div>
-				<div class="sheet" tabindex="0" role="region" aria-label="bombus.toml"><pre><code id="config"></code></pre></div>
-			</div>
+		<div role="tabpanel" id="way-file" aria-labelledby="tab-file" hidden>
+			<p class="hint">Start from a style, or paste the <code>bombus.toml</code> you have.</p>
+			<div class="chips" id="presets" role="group" aria-label="Styles to start from"></div>
+			<textarea id="toml" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="bombus.toml"></textarea>
+			<div class="say" id="read" aria-live="polite"></div>
 		</div>
 	</section>
-
+	<section id="result" class="sheet" aria-label="Result">
+		<div class="tabs" role="tablist" aria-label="Result">
+			<button role="tab" id="tab-preview" aria-controls="out-preview">In your style</button>
+			<button role="tab" id="tab-config" aria-controls="out-config">bombus.toml</button>
+		</div>
+		<div role="tabpanel" id="out-preview" aria-labelledby="tab-preview">
+			<div class="row between">
+				<select id="source" aria-label="The SQL to lay out"><option value="sample">Some messy SQL</option><option value="example">My example</option><option value="other">Paste other SQL</option></select>
+				<div class="row"><label class="check small"><input type="checkbox" id="originals"> Before</label><button class="link small" id="copy-sql">Copy the SQL</button></div>
+			</div>
+			<textarea id="other" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Other SQL to format" placeholder="Paste SQL to see it in this style" hidden></textarea>
+			<div class="code" tabindex="0" role="region" aria-label="Formatted SQL"><pre><code id="preview"></code></pre></div>
+			<div class="hint" id="changed" aria-live="polite"></div>
+		</div>
+		<div role="tabpanel" id="out-config" aria-labelledby="tab-config" hidden>
+			<div class="row"><button class="main" id="copy">Copy bombus.toml</button><button id="download">Download</button><span class="small" id="copied" role="status"></span></div>
+			<div class="code" tabindex="0" role="region" aria-label="bombus.toml"><pre><code id="config"></code></pre></div>
+		</div>
+	</section>
+</div>
+<div class="foot"><div class="words" id="words" aria-live="polite"></div><button id="host-save" hidden>Save bombus.toml</button></div>
+</div>
+<main>
 	<section id="options" aria-labelledby="options-title">
-		<div class="row between"><h2 id="options-title">The style</h2><button class="link" id="reset">Undo my tweaks</button></div>
-		<p class="small soft">A yellow square marks an option that differs from the Bombus style.</p>
-		<div id="basic"></div>
+		<div class="row between"><h2 id="options-title">Tweak it</h2><button class="link" id="reset">Undo my tweaks</button></div>
+		<p class="soft">A honey line marks what differs from the Bombus style. The cells count the places in your examples that agree.</p>
+		<div id="basic" class="grid"></div>
 		<details id="advanced"><summary>Advanced parameters <small id="advanced-count"></small></summary>
-			<div id="advanced-options"></div>
+			<div id="advanced-options" class="grid"></div>
 			<h3>Findings</h3>
 			<p class="small soft">What is reported and how loudly. These never change the formatted text, so examples say nothing about them.</p>
-			<div id="finding-options"></div>
+			<div id="finding-options" class="grid"></div>
 		</details>
 	</section>
 
 	<section id="compare" aria-labelledby="compare-title">
-		<h2 id="compare-title">The three ways side by side</h2>
+		<h2 id="compare-title">Three ways, compared</h2>
 		<p class="small soft" id="compare-note"></p>
-		<div style="overflow-x:auto"><table><thead><tr><th scope="col">Option</th><th scope="col">Examples</th><th scope="col">File</th><th scope="col">Picked</th></tr></thead><tbody id="compare-rows"></tbody><tfoot id="compare-foot"></tfoot></table></div>
+		<div class="scroll"><table><thead><tr><th scope="col">Option</th><th scope="col">Shown</th><th scope="col">File</th><th scope="col">Picked</th></tr></thead><tbody id="compare-rows"></tbody><tfoot id="compare-foot"></tfoot></table></div>
 	</section>
 </main>
-<footer>Everything runs in this page: no SQL leaves your browser. Only whitespace, line breaks and the case of keywords and built-in names ever change.</footer>
+<footer><p>Everything runs in this page: no SQL leaves your browser. Only whitespace, line breaks and the case of keywords and built-in names ever change.</p></footer>
 <script id="library">
 /*LIBRARY*/
 </script>
@@ -235,6 +280,15 @@ function el(tag, props = {}, ...children) {
 	return e;
 }
 const n = (k, one, more = one + 's') => `${k} ${k === 1 ? one : more}`;
+
+// in VS Code (extension.js, Bombus: Configure Style) the page gets the open file and hands over the bombus.toml to write
+const host = typeof acquireVsCodeApi === 'function' ? acquireVsCodeApi() : null;
+if (host) {
+	const theme = () => { document.documentElement.dataset.theme = /vscode-(dark|high-contrast(?!-light))/.test(document.body.className) ? 'dark' : 'light'; };
+	new MutationObserver(theme).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+	theme();
+	$('host-save').hidden = false, $('download').hidden = true;
+}
 
 let mf;
 const bytes = Uint8Array.from(atob($('wasm').textContent.trim()), c => c.charCodeAt(0));
@@ -418,6 +472,51 @@ group by o.id, o.total
 order by o.total desc, o.id;
 `,
 };
+// other SQL than the examples, laid out badly: what the style is for
+const MESSY = {
+	tsql: `select c.id,c.name, COUNT(o.id) as orders,Sum(o.total) as total,
+case when sum(o.total)>1000 then 'gold' when sum(o.total)>100 then 'silver' else 'none' end as tier
+from dbo.customers c inner join dbo.orders o on o.customer_id=c.id and o.status<>'void'
+left join dbo.regions r on r.id=c.region_id
+where c.active=1 and o.created>=@from
+and exists(select 1 from dbo.contracts k where k.customer_id=c.id)
+group by c.id,c.name
+having count(o.id)>2 order by total desc, c.name
+
+update dbo.customers set tier='gold',changed=getdate()
+where id in(select customer_id from #gold) and tier<>'gold'
+
+if @@rowcount=0
+begin
+exec dbo.write_log @source='tiers',@message='nothing to do'
+return
+end
+`,
+	pg: `SELECT c.id,c.name, count(o.id) as orders,SUM(o.total) as total,
+case when sum(o.total)>1000 then 'gold' when sum(o.total)>100 then 'silver' else 'none' end as tier
+from customers c inner join orders o on o.customer_id=c.id and o.status<>'void'
+left join regions r on r.id=c.region_id
+where c.active and o.created>=now()-interval '30 days'
+and exists(select 1 from contracts k where k.customer_id=c.id)
+group by c.id,c.name
+having count(o.id)>2 order by total desc nulls last, c.name limit 20;
+
+UPDATE customers set tier='gold',changed=now()
+where id=any(array[1,2,3]) and tier<>'gold' returning id,tier;
+`,
+	db2: `SELECT c.id,c.name, count(o.id) as orders,SUM(o.total) as total,
+case when sum(o.total)>1000 then 'gold' when sum(o.total)>100 then 'silver' else 'none' end as tier
+from customers c inner join orders o on o.customer_id=c.id and o.status<>'void'
+left join regions r on r.id=c.region_id
+where c.active=1 and o.created>=current date - 30 days
+and exists(select 1 from contracts k where k.customer_id=c.id)
+group by c.id,c.name
+having count(o.id)>2 order by total desc, c.name fetch first 20 rows only;
+
+UPDATE customers set tier='gold',changed=current timestamp
+where id in(select customer_id from gold) and tier<>'gold';
+`,
+};
 // styles of this page: to try, and to start from
 const STARTS = [
 	{ id: 'capitals', name: 'Capitals, leading commas', style: { 'indent.width': 2, 'keyword-case': 'upper', 'function-case': 'upper', 'type-case': 'upper', comma: 'leading', 'lists.select': 'vertical', 'joins.on': 'join-line', 'align.conditions': 'indent', 'align.join-conditions': 'indent', 'align.declare': 2, 'align.set': 2, 'align.routine-parameters': 2 } },
@@ -434,7 +533,7 @@ const S = {
 	shown: null, derived: {}, stats: null,       // what the examples showed
 	kept: { lines: [], tables: '' },             // of a pasted file: what this page does not use
 	pick: { answers: [], skipped: [], fromExamples: false, undo: [] },
-	other: '', source: 'example', originals: false,
+	other: '', source: 'sample', originals: false,
 };
 const mode = () => ({ dialect: S.dialect, template: S.template });
 const styleOf = w => trim({ ...S.ways[w].base, ...S.ways[w].tweaks });
@@ -480,12 +579,25 @@ function diff(a, b) {
 	}
 	return out.concat(tail.filter(Boolean).reverse());
 }
+const KEYWORDS = new Set('add all alter and any apply as asc atomic begin between body by call case catch close commit constraint create cross current cursor database declare default delete desc diagnostics distinct do drop each else elseif elsif end except exec execute exists fetch for foreign from full function get group having if in index inner insert instead integer intersect into is join key language left like limit loop merge next no not null of off offset on only open or order out outer output over partition perform plpgsql primary procedure raise references repeat replace return returning returns right rollback row rows select set sql table then throw to top tran transaction trigger truncate try union unique until update using values view when where while with'.split(' '));
+const WORD = /--.*|\/\*.*?(?:\*\/|$)|'(?:[^']|'')*'?|\b\d[\w.]*|[@#$]?[A-Za-z_][\w@#$]*(?=(\s*\()?)|[^\w@#$'/-]+|./g;
+const TOML = /#.*|"[^"]*"|\b\d+\b|^[\w.-]+(?=\s*=)|[^"#]+?(?="|#|\b\d)|./g;
+// a line's text in pieces with a class: k keyword, f function, s string, n number, c comment
+function pieces(text, file) {
+	const out = [];
+	for (const m of text.matchAll(file ? TOML : WORD)) {
+		const t = m[0], word = t.toLowerCase();
+		const c = t[0] === '#' && file || t.startsWith('--') || t.startsWith('/*') ? 'c' : t[0] === "'" || t[0] === '"' ? 's' : /^\d/.test(t) ? 'n' : file ? (/^[\w.-]+$/.test(t) && !m.index ? 'k' : '') : KEYWORDS.has(word) ? 'k' : m[1] && /^\w/.test(t) ? 'f' : '';
+		out.push(c ? el('span', { className: c }, t) : t);
+	}
+	return out;
+}
 // lines as elements; a tab that indents is drawn
-function lines(list) {
+function lines(list, file) {
 	return list.map(({ text, kind }) => {
 		const e = el('span', { className: `l ${kind}` }), lead = /^\t*/.exec(text)[0].length;
 		for (let k = 0; k < lead; k++) e.append(el('span', { className: 'tab' }, '\t'));
-		e.append(text.slice(lead));
+		e.append(...pieces(text.slice(lead), file));
 		return e;
 	});
 }
@@ -510,7 +622,7 @@ function toml() {
 	out.push('version = 1');
 	if (S.dialect !== 'tsql') out.push(`dialect = "${S.dialect}"`);
 	if (S.template) out.push('template = true');
-	if (S.way === 'file') out.push(...S.kept.lines);
+	if (S.way === 'file') out.push(...S.kept.lines.filter(l => !(st['indent.style'] === 'tab' && l.startsWith('tab-width '))));   // a tab is the indent's width
 	out.push('');
 	if (S.way === 'examples' && S.stats) out.push(`# derived from ${n(texts().length, 'example')}: ${n(cost(st), 'place')} left that no option explains`);
 	if (S.way === 'pick') out.push(`# picked from ${n(S.pick.answers.length, 'pair')}`);
@@ -579,12 +691,12 @@ function parseToml(src) {
 				if (src[i] === ',') i++; else if (src[i] !== ']') throw bad(i < src.length ? i : at, 'a comma or ] goes here');
 			}
 		}
-		const m = /^(true|false|[+-]?\d+)(?![\w.:-])/.exec(src.slice(i, i + 40));
+		const m = /^(true|false|[+-]?(?:0|[1-9]\d*))(?![\w.:-])/.exec(src.slice(i, i + 40));
 		if (!m) throw bad(i, 'a string, a whole number, true or false goes here');
 		i += m[0].length;
 		return m[1] === 'true' ? true : m[1] === 'false' ? false : Number(m[1]);
 	};
-	const plain = { version: v => Number.isInteger(v), root: v => typeof v === 'boolean', extends: v => typeof v === 'string', 'tab-width': v => Number.isInteger(v) && v >= 1 && v <= 16, editorconfig: v => typeof v === 'boolean' };
+	const plain = { version: v => Number.isInteger(v) && v >= 1, root: v => typeof v === 'boolean', extends: v => typeof v === 'string', 'tab-width': v => Number.isInteger(v) && v >= 1 && v <= 16, editorconfig: v => typeof v === 'boolean' };
 	const close = () => { if (inOverrides) out.tables += src.slice(tableAt, i).trimEnd() + '\n'; };
 	for (;;) {
 		space();
@@ -616,9 +728,9 @@ function parseToml(src) {
 		if (inOverrides) continue;   // kept as it is written, for bombus to read
 		if (seen.has(key)) throw bad(at, 'this key is there twice');
 		seen.add(key);
-		if (key === 'dialect') { if (!(v in SAMPLES)) throw bad(vat, 'dialect is tsql, db2 or pg'); out.dialect = v; }
+		if (key === 'dialect') { if (!Object.hasOwn(SAMPLES, v)) throw bad(vat, 'dialect is tsql, db2 or pg'); out.dialect = v; }
 		else if (key === 'template') { if (typeof v !== 'boolean') throw bad(vat, 'template is true or false'); out.template = v; }
-		else if (key in plain) { if (!plain[key](v)) throw bad(vat, 'not a value this key takes'); if (key === 'version' && v > 1) throw bad(vat, 'needs a newer bombus'); if (key !== 'version') out.lines.push(`${key} = ${typeof v === 'string' ? JSON.stringify(v) : v}`); }
+		else if (Object.hasOwn(plain, key)) { if (!plain[key](v)) throw bad(vat, 'not a value this key takes'); if (key === 'version' && v > 1) throw bad(vat, 'needs a newer bombus'); if (key !== 'version') out.lines.push(`${key} = ${typeof v === 'string' ? JSON.stringify(v) : v}`); }
 		else {
 			if (typeof v === 'boolean' || Array.isArray(v)) throw bad(vat, 'an option takes a string or a whole number');
 			try { mf.format('', { style: { [key]: v } }); } catch (e) { const why = e.message.replace(/^.*: /, ''); throw bad(why === 'no such option' ? at : vat, why); }
@@ -631,6 +743,37 @@ function parseToml(src) {
 }
 
 // ---- the options ----
+
+const TITLES = {
+	'indent.style': 'Indent with', 'indent.width': 'One indent', 'keyword-case': 'Keywords', 'function-case': 'Built-in functions', 'type-case': 'Types', comma: 'Commas in a list',
+	'lists.first-item': 'First item of a list', 'lists.select': 'Select lists', 'joins.on': 'The on of a join', 'lists.group-by': 'Group by lists', 'lists.order-by': 'Order by lists',
+	'lists.declare': 'Declared variables', 'lists.set': 'Assignments of an update', 'lists.exec': 'Parameters of an exec', 'case.then': 'The then of a case', 'align.conditions': 'Conditions of a where',
+	'align.join-conditions': 'Conditions of a join', 'align.join-on': 'An on under its join', 'align.nested-join': 'A join in a join', 'align.routine-parameters': 'Parameters of a routine',
+	'align.declare': 'Variables after the first', 'align.set': 'Assignments after the first', 'align.leading-comma': 'Where a leading comma stands', 'blank-lines.max': 'Blank lines in a row',
+	'blank-lines.in-blocks': 'Blank lines in a block', 'end-of-line': 'Line ends', 'final-newline': 'Line break at the end', 'lint.long-limit': 'Longest line', 'tsql.target-version': 'Oldest SQL Server',
+};
+const titleOf = k => TITLES[k] || `Findings: ${k.slice(5)}`;
+// what a value looks like, said in a few words, for the row under the sheets
+function sayOf(k, v) {
+	const one = { 'indent.style=tab': 'Tabs', 'keyword-case=upper': 'KEYWORDS in capitals', 'keyword-case=keep': 'Keywords as typed', 'function-case=upper': 'FUNCTIONS in capitals', 'type-case=upper': 'TYPES in capitals', 'comma=leading': 'Commas at the start',
+		'lists.select=vertical': 'One column per line', 'lists.first-item=same-line': 'First column beside select', 'joins.on=join-line': 'ON beside its join', 'align.conditions=indent': 'AND one indent in', 'align.conditions=under': 'AND under WHERE',
+		'align.join-conditions=indent': 'Join conditions one indent in', 'align.join-conditions=under': 'Join conditions under ON', 'case.then=when-line': 'THEN beside its WHEN', 'case.then=own-line': 'THEN on its own line' }[`${k}=${v}`];
+	return one || (k === 'indent.width' ? `${n(v, 'space')} an indent`.replace('spaces', S.ways && value(style(), 'indent.style') === 'tab' ? 'columns' : 'spaces') : '');
+}
+function renderWords() {
+	const st = style(), box = $('words'), chips = [];
+	let more = 0;
+	for (const o of OPTIONS) {
+		if (!(o.key in st)) continue;
+		const text = sayOf(o.key, st[o.key]);
+		if (!text) { more++; continue; }
+		const e = S.way === 'examples' && !(o.key in S.ways.examples.tweaks) && S.shown && S.shown[o.key];
+		const b = el('button', { className: e && e.how === 'guessed' ? 'guess' : '' }, text);
+		b.onclick = () => { const r = rows.get(o.key); if (o.advanced) $('advanced').open = true; r.e.scrollIntoView({ block: 'center' }); (r.e.querySelector('input:checked, input[type=number], select') || r.e).focus({ preventScroll: true }); };
+		chips.push(b);
+	}
+	box.replaceChildren(el('h2', {}, 'Your style'), ...(chips.length ? chips : [el('p', {}, more ? '' : 'Exactly the Bombus style: nothing to set.')]), ...(more ? [el('p', {}, `and ${n(more, 'detail')}`)] : []));
+}
 
 const rows = new Map();
 function row(o) {
@@ -652,13 +795,13 @@ function row(o) {
 			r.onchange = () => tweak(o.key, v);
 			return el('label', {}, r, v);
 		}));
-		control.setAttribute('aria-label', o.key);
+		control.setAttribute('aria-label', titleOf(o.key));
 		show = v => { for (const r of control.querySelectorAll('input')) r.checked = r.value === v; };
 	}
 	const doc = o.doc[0].toUpperCase() + o.doc.slice(1) + '.';
 	const why = el('div', { className: 'why', id: `${id}-why` });
-	const name = o.kind === 'int' || o.values.length > 4 ? el('label', { className: 'key', htmlFor: id }, o.key) : el('span', { className: 'key' }, o.key);
-	const e = el('div', { className: 'opt' }, el('div', {}, name, el('div', { className: 'doc' }, doc)), control, why);
+	const name = o.kind === 'int' || o.values.length > 4 ? el('label', { className: 'title', htmlFor: id }, titleOf(o.key)) : el('span', { className: 'title' }, titleOf(o.key));
+	const e = el('div', { className: 'opt' }, el('div', {}, name, el('span', { className: 'key' }, o.key)), control, el('div', { className: 'doc' }, doc), why);
 	rows.set(o.key, { e, show, why });
 	return e;
 }
@@ -676,12 +819,13 @@ function whyOf(k, v, st) {
 		const d = value(S.derived, k);
 		if (v === d) {
 			if (shows) {
-				const m = el('span', { className: 'meter', role: 'img' }, el('i', { style: `width:${100 * (e.places - e.against) / Math.max(1, e.places)}%` }));
+				const cells = Math.min(10, e.places), no = Math.min(cells - 1, Math.ceil(cells * e.against / Math.max(1, e.places)));
+				const m = el('span', { className: 'meter', role: 'img' }, ...Array.from({ length: cells }, (_, i) => el('i', { className: i >= cells - no ? 'no' : '' })));
 				m.setAttribute('aria-label', `${e.places - e.against} for, ${e.against} against`);
-				out.push(m, e.against ? `${n(e.places - e.against, 'place')} for it, ${e.against} against` : `${n(e.places, 'place')} for it, none against`);
-			} else out.push(el('span', { className: 'soft' }, e.how === 'guessed' ? 'Not shown in the examples: guessed from the rest.' : 'Not shown in the examples.'));
+				out.push(m, e.against ? `${n(e.places - e.against, 'place')} for it, ${e.against} against` : n(e.places, 'place'));
+			} else out.push(el('span', { className: 'soft' }, e.how === 'guessed' ? 'Guessed from the rest' : 'Not in the examples'));
 		} else {
-			const more = cost(st) - cost({ ...st, [k]: d });
+			const more = Math.max(cost(st) - cost({ ...st, [k]: d }), cost({ ...S.derived, [k]: v }) - cost(S.derived));
 			if (more > 0) out.push(el('span', { className: 'off' }, `${n(more, 'more place')} in the examples ${more === 1 ? 'disagrees' : 'disagree'}`), ` (they show ${d}).`);
 			else out.push(el('span', { className: 'soft' }, shows ? `The examples show ${d}, and nothing in them is against ${v}.` : e.how === 'guessed' ? `Not shown in the examples (the guess was ${d}).` : 'Not shown in the examples: nothing in them disagrees.'));
 		}
@@ -721,27 +865,29 @@ function renderOptions() {
 const MAX_LINES = 1500;
 function renderPreview() {
 	const st = style();
-	const src = S.source === 'example' ? S.examples[S.at].text : S.source === 'sample' ? SAMPLES[S.dialect] : S.other;
+	const src = S.source === 'example' ? S.examples[S.at].text : S.source === 'sample' ? MESSY[S.dialect] : S.other;
 	$('other').hidden = S.source !== 'other';
 	document.documentElement.style.setProperty('--tab', value(st, 'indent.width'));
 	const r = format(src, st), d = noLast(diff(src, r.text));
 	const changed = d.filter(l => l.kind === 'new').length, gone = d.filter(l => l.kind === 'old').length;
-	const list = S.originals ? d : d.filter(l => l.kind !== 'old');
+	const all = changed > 0 && !d.some(l => l.kind === '' && l.text.trim());   // every line is another: nothing to point at
+	const list = S.originals ? d : d.filter(l => l.kind !== 'old').map(l => all ? { ...l, kind: '' } : l);
 	S.formatted = r.text;
 	$('preview').replaceChildren(...lines(list.slice(0, MAX_LINES)));
 	if (list.length > MAX_LINES) $('preview').append(el('span', { className: 'l old' }, `${list.length - MAX_LINES} more lines are not shown`));
 	const kept = r.findings.filter(f => PROBLEM.has(f.rule));
-	$('changed').replaceChildren(!src.trim() ? 'Nothing to format yet.' : changed || gone ? `${n(changed || gone, 'line')} ${(changed || gone) === 1 ? 'differs' : 'differ'} from ${S.source === 'example' ? 'the example' : 'the original'}, marked below.` : `Every line is as in ${S.source === 'example' ? 'the example' : 'the original'}.`,
+	$('changed').replaceChildren(!src.trim() ? 'Nothing to format yet.' : all ? 'Same SQL, laid out again: only spaces, line breaks and capitals changed.' : changed || gone ? `${n(changed || gone, 'line')} ${(changed || gone) === 1 ? 'differs' : 'differ'} from ${S.source === 'example' ? 'the example' : 'the original'}, marked.` : `Every line is as in ${S.source === 'example' ? 'the example' : 'the original'}.`,
 		...(kept.length ? [el('span', { className: 'error' }, ` Kept as written from line ${kept[0].line}: ${kept[0].message}.`)] : []));
-	$('config').replaceChildren(...lines(noLast(toml().split('\n').map(text => ({ text, kind: '' })))));
+	$('config').replaceChildren(...lines(noLast(toml().split('\n').map(text => ({ text, kind: '' }))), true));
 }
 
 function renderCompare() {
 	const all = ['examples', 'file', 'pick'], st = all.map(styleOf);
 	const keys = OPTIONS.filter(o => st.some(s => o.key in s));
+	$('compare').hidden = st.filter(s => Object.keys(s).length).length < 2;   // nothing to compare yet
 	const agree = keys.filter(o => new Set(st.map(s => value(s, o.key))).size === 1).length;
 	$('compare-note').textContent = keys.length ? `Of the ${n(keys.length, 'option')} that any of them sets, all three agree on ${agree}. A yellow line marks a value that is not the one your examples gave.` : 'All three are the Bombus style so far.';
-	$('compare-rows').replaceChildren(...keys.map(o => el('tr', {}, el('th', { scope: 'row' }, o.key), ...st.map((s, i) => el('td', { className: i && value(s, o.key) !== value(st[0], o.key) ? 'differs' : '' }, String(value(s, o.key)))))));
+	$('compare-rows').replaceChildren(...keys.map(o => el('tr', {}, el('th', { scope: 'row' }, titleOf(o.key)), ...st.map((s, i) => el('td', { className: i && value(s, o.key) !== value(st[0], o.key) ? 'differs' : '' }, String(value(s, o.key)))))));
 	$('compare-foot').replaceChildren(el('tr', {}, el('th', { scope: 'row' }, 'Places in your examples not in the style'), ...st.map(s => el('td', {}, texts().length ? String(cost(s)) : 'no examples'))));
 }
 
@@ -761,12 +907,13 @@ function showExample() { $('example').value = S.examples[S.at].text; renderExamp
 
 function renderDerived() {
 	const box = $('derived'), s = S.stats;
+	$('stage').classList.toggle('busy', !s && texts().length > 0);
 	if (!texts().length) { box.replaceChildren('Paste an example to begin.'); return; }
 	if (!s) { box.replaceChildren('Deriving the style...'); return; }
 	if (!s.tokens) { box.replaceChildren('There is no SQL in the examples yet.'); return; }
 	const st = styleOf('examples'), left = cost(st), shown = Object.values(S.shown).filter(e => e.how === 'shown' || e.how === 'mixed').length;
 	const guessed = Object.values(S.shown).filter(e => e.how === 'guessed').length, layout = OPTIONS.filter(o => o.layout).length;
-	const out = [el('span', {}, S.untouched ? 'This is an example of ours; put your own in its place. ' : '', 'The examples show ', el('strong', {}, `${shown} of ${layout}`), ' layout options', guessed ? ` (${guessed} more ${guessed === 1 ? 'is a guess' : 'are guesses'})` : '', '. ',
+	const out = [el('span', {}, S.untouched ? 'This is an example of ours; put your own in its place. ' : '', 'The examples show ', el('strong', {}, `${shown} of ${layout}`), ' choices', guessed ? ` (${guessed} more ${guessed === 1 ? 'is a guess' : 'are guesses'})` : '', '. ',
 		s.presetFindings ? el('strong', {}, `${n(Math.max(0, s.presetFindings - left), 'place')} of ${s.presetFindings}`) : 'They are in the Bombus style already.',
 		s.presetFindings ? ' where they differ from the Bombus style are explained.' : '', left ? '' : ' Nothing is left over.',
 		s.skipped ? el('span', { className: 'error' }, ` ${n(s.skipped, 'statement')} ${s.skipped === 1 ? 'does' : 'do'} not parse and ${s.skipped === 1 ? 'shows' : 'show'} nothing. Is the dialect right?`) : null)];
@@ -850,7 +997,7 @@ function readToml() {
 	S.kept = { lines: r.lines, tables: r.tables };
 	const set = Object.keys(r.style).length, over = (r.tables.match(/^\s*\[\[/gm) || []).length;
 	const kept = [...r.lines.map(l => l.split(' ')[0]), ...(over ? [n(over, 'override')] : [])];
-	box.replaceChildren(set ? `${n(set, 'option')} read.` : 'No options yet: this is the Bombus style.', kept.length ? ` Kept in the file, but not used by this page: ${kept.join(', ')}.` : '');
+	box.replaceChildren(set ? `${n(set, 'option')} read.` : 'No options yet: this is the Bombus style.', kept.length ? ` Kept in the file, but not used by this page: ${kept.join(', ')}.` : '', over ? ' The overrides are copied as they are: bombus --config-check checks them.' : '');
 	if ((r.dialect || S.dialect) !== S.dialect || (r.template ?? S.template) !== S.template) setMode(r.dialect, r.template);
 	render();
 }
@@ -906,7 +1053,7 @@ function nextQuestion() {
 	for (const a of S.pick.answers) lost.set(a.key, a);
 	for (const k of S.pick.skipped) decided.add(k);
 	if (S.pick.fromExamples && S.shown) for (const [k, e] of Object.entries(S.shown)) if (e.how === 'shown' || e.how === 'mixed') decided.add(k);
-	let text = S.source === 'example' ? S.examples[S.at].text : S.source === 'other' ? S.other : SAMPLES[S.dialect];
+	let text = S.source === 'example' ? S.examples[S.at].text : S.source === 'other' ? S.other : MESSY[S.dialect];
 	if (!text.trim() || text.length > 20000) text = SAMPLES[S.dialect];
 	const key = JSON.stringify([st, [...decided], S.pick.answers, text, mode()]);
 	if (S.pick.cache && S.pick.cache.key === key) return S.pick.cache.q;
@@ -971,6 +1118,7 @@ const WORDS = {
 	'blank-lines.in-blocks': { remove: 'Removed', keep: 'Kept' },
 };
 function wordOf(k, v) {
+	if (k === 'lists.first-item') return v === 'own-line' ? 'On a line of its own' : 'On the line of the keyword';
 	if (k.startsWith('lists.')) return v === 'keep' ? 'As I wrote it' : 'Always one per line';
 	if (k.endsWith('conditions')) return { right: 'Right-aligned', indent: 'One indent in', under: 'Under the first word' }[v];
 	if (k.endsWith('-case')) return WORDS['keyword-case'][v];
@@ -984,6 +1132,7 @@ function render() { if (queued) return; queued = true; Promise.resolve().then(()
 function draw() {
 	for (const w of ['examples', 'file', 'pick']) $(`way-${w}`).hidden = w !== S.way;
 	renderDerived();
+	renderWords();
 	renderOptions();
 	renderPreview();
 	if (S.way === 'pick') { const had = document.activeElement && document.activeElement.id; renderPick(); if (had && $(had) && document.activeElement !== $(had)) $(had).focus({ preventScroll: true }); }
@@ -1031,10 +1180,22 @@ $('download').onclick = () => {
 	a.remove();
 	setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 };
+if (host) {
+	$('host-save').onclick = () => host.postMessage({ type: 'save', toml: toml() });
+	addEventListener('message', ({ data }) => {
+		if (!data || data.type !== 'open') return;
+		if (data.text) S.examples = [{ name: data.name, text: data.text }], S.at = 0, S.untouched = false;
+		setMode(data.dialect, data.template);
+		showExample();
+		if (data.toml) { $('toml').value = data.toml; readToml(); $('tab-file').click(); }   // the style there is: what to start from
+		render();
+	});
+}
 $('toml').value = '# the Bombus style: nothing to set\n';
 readToml();
 deriveSoon(0);
 render();
+if (host) host.postMessage({ type: 'ready' });
 })();
 </script>
 </body>
