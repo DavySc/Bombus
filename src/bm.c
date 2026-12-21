@@ -447,6 +447,9 @@ static int format_run(const char *src, size_t len, const BmOptions *opt, char **
 		for (size_t j = k.a; j < k.z; j++) keep[j] = 1;
 		fail = NULL, at = SIZE_MAX;
 	}
+	/* the text is kept as written, so the input's tokens and tree are needed again: a way out of the loop
+	   after verify() passed (the kept statements that do not settle) left them freed */
+	if (!r && rebuild(&m)) r = -1;
 	m.al.realloc(m.al.ctx, o, 0);
 	m.al.realloc(m.al.ctx, keep, 0);
 	m.keep = NULL;

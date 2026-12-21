@@ -2100,6 +2100,11 @@ static void routine_params_proc(P *p)
 	size_t n = open_(p, N_ROUTINE_PARAMS);
 	need_kind(p, T_LP);
 	while (!p->err && kind(p, 0) != T_RP && !at_end(p)) {
+		if (p->tmpl && kind(p, 0) == T_PARAM && (kind(p, 1) == T_COMMA || kind(p, 1) == T_RP)) {   /* a template's parameter list piece: [COL_DEF] */
+			leaf(p, N_TPARAM, R_NONE);
+			if (!eat_kind(p, T_COMMA)) break;
+			continue;
+		}
 		size_t r = open_(p, N_ROUTINE_PARAM);
 		if (kw(p, 0) == K_in || kw(p, 0) == K_out || word_is(p, 0, "inout")) bump(p, R_KEYWORD);
 		bump(p, R_NAME);

@@ -463,6 +463,22 @@ static void test_fallback(void)
 	formats(0, "begin\nif @a = 1 begin raiseerror('x',\n  16) end\nend\n",
 	        "begin\n    if @a = 1 begin raiseerror('x',\n      16) end\nend\n", "a kept range starting mid-line moves with its line");
 	formats(0, "select 1;\n        raiseerror('x',\n  16)\n", "select 1;\nraiseerror('x',\n16)\n", "no line moves before column 0");
+	{
+		/* kept statements that do not settle keep the whole text after verify() passed, which had freed the
+		   input's tokens: the checker then read them through NULL (found by fuzzing) */
+		const char *sqls[] = { "select \x99\r\n \xb8 end  \n where  \n go ", "select \xc3\xa9\r\n \xc3\xa9 end  \n where  \n go " };
+		for (size_t k = 0; k < 2; k++) {
+			const char *sql = sqls[k];
+			char *out = NULL;
+			size_t n = 0, nf = 0, nformat = 0;
+			BmFinding *f = NULL;
+			CHECK(bm_format(sql, strlen(sql), NULL, &out, &n, &f, &nf) == 0, "kept statements that do not settle: format failed");
+			for (size_t i = 0; i < nf; i++) nformat += f[i].rule == BM_FORMAT;
+			CHECK(nformat >= 1 && n == strlen(sql) && !memcmp(out, sql, n), "kept statements that do not settle: the text is not kept as written");
+			bm_free_findings(NULL, f);
+			bm_free_text(NULL, out);
+		}
+	}
 }
 
 /* the edit for the tokens starting in [a, z) of sql: sql with it applied */

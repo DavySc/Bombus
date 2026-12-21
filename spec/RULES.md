@@ -34,7 +34,7 @@ is lint, not a reason to break.
 | `update ... set` | `set first = ...,` then the rest aligned under the first (+4) |
 | `group by`, `order by` | keyword alone, items at +4 |
 | `values` row | `(` alone at the statement's column, items at +4, `)` alone |
-| insert column list over more lines | one column per line, the first after the `(`, each at the `(` + 4; where the `(` and the `)` stand is as written |
+| insert column list over more lines | `(` alone on its line at the insert's column, one column per line at +4, `)` alone at the insert's column (a list written on one line stays on one line) |
 | routine parameters | `(` and `)` alone at the `create`'s column, each parameter at `create` + 3, `as` at the `create`'s column |
 | `exec` parameters | `exec proc` alone, each parameter at +4 |
 
