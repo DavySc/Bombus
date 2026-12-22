@@ -27,7 +27,11 @@ static inline BmOptions cfg_options(const CfgOptions *o)
 Cfg *cfg_new(void);
 void cfg_free(Cfg *c);
 
-/* The functions below that return int: 0, or -1 with a message on stderr */
+/* the messages go to buf (n bytes, NUL-terminated; the last one, ended by a line break) and not to stderr: for an
+   editor that reads the configuration in-process, where stderr may be its own screen */
+void cfg_errors(Cfg *c, char *buf, size_t n);
+
+/* The functions below that return int: 0, or -1 with a message on stderr (or in cfg_errors's buffer) */
 
 /* --config FILE, --no-config (NULL), --config-root DIR, --editorconfig */
 void cfg_use_file(Cfg *c, const char *file);

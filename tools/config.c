@@ -54,6 +54,7 @@ struct File {
 	int depth, root, editorconfig;   /* editorconfig: -1 not said */
 	int state;                  /* LOADING, LOADED, BAD */
 	int checked;                /* cfg_check looked at its overrides */
+	Cfg *c;                     /* the one that read it: where its mistakes are told */
 };
 enum { LOADING, LOADED, BAD };
 
@@ -75,11 +76,22 @@ struct Cfg {
 	Ec *used_ec[64];
 	size_t nused_ec;
 	int unit_tab;                /* a tab is as wide as the indent */
+	char *said;                  /* cfg_errors's buffer, NULL: stderr */
+	size_t nsaid;
 };
 
 /* ---- small things ---- */
 
 static void oom(void) { fputs("bombus: out of memory\n", stderr); exit(2); }
+/* a mistake: on stderr, or in the buffer cfg_errors gave (the last one) */
+static void say(Cfg *c, const char *format, ...)
+{
+	va_list a;
+	va_start(a, format);
+	if (c->said) vsnprintf(c->said, c->nsaid, format, a);
+	else vfprintf(stderr, format, a);
+	va_end(a);
+}
 /* memory that lives as long as c */
 static void *keep(Cfg *c, size_t n)
 {
@@ -572,11 +584,11 @@ static int fail(const File *f, size_t at, const char *format, ...)
 	size_t line, col;
 	va_list a;
 	where(f, at, &line, &col);
-	fprintf(stderr, "%s:%zu:%zu: config: ", f->shown, line, col);
+	char m[512];
 	va_start(a, format);
-	vfprintf(stderr, format, a);
+	vsnprintf(m, sizeof m, format, a);
 	va_end(a);
-	fputc('\n', stderr);
+	say(f->c, "%s:%zu:%zu: config: %s\n", f->shown, line, col, m);
 	return -1;
 }
 
@@ -897,11 +909,12 @@ static File *load(Cfg *c, const char *path, const char *dir, const char *shown, 
 		f = keep(c, sizeof *f);
 		f->path = keep_text(c, path, strlen(path)), f->dir = keep_text(c, dir, strlen(dir)), f->shown = keep_text(c, shown, strlen(shown));
 		f->next = c->files, c->files = f;
+		f->c = c;
 		f->state = LOADING;
 		const char *why = from && !is_file(path) ? "not a file that can be read" : slurp(c, path, &f->text, &f->n);
 		if (why) {
 			if (from) fail(from, at, "extends: %s", why);
-			else fprintf(stderr, "%s:1:1: config: cannot be read: %s\n", shown, why);
+			else say(c, "%s:1:1: config: cannot be read: %s\n", shown, why);
 			f->state = BAD;
 			return NULL;
 		}
@@ -971,7 +984,7 @@ static int ec_load(Cfg *c, const char *dir, Ec **out)
 	e->path = path, e->dir = keep_text(c, dir, strlen(dir)), e->shown = keep_text(c, shown_name(c, path), strlen(shown_name(c, path)));
 	char *real = c->root ? resolved(c, path) : NULL;
 	const char *why = real && !under(c->root, real) ? "a link that leaves --config-root" : slurp(c, path, &e->text, &e->n);
-	if (why) { fprintf(stderr, "%s:1:1: config: cannot be read: %s\n", e->shown, why); return -1; }
+	if (why) { say(c, "%s:1:1: config: cannot be read: %s\n", e->shown, why); return -1; }
 	size_t i = e->n >= 3 && !memcmp(e->text, "\xEF\xBB\xBF", 3) ? 3 : 0, line = 0;
 	while (ec_next(e, &i, &line, b, &k, &v) && k) if (!strcmp(k, "root")) e->root = !strcmp(v, "true");
 	e->next = c->ecs, c->ecs = e;
@@ -1034,6 +1047,7 @@ Cfg *cfg_new(void)
 	c->cwd = real_dir(c, ".");
 	return c;
 }
+void cfg_errors(Cfg *c, char *buf, size_t n) { c->said = buf, c->nsaid = n; }
 void cfg_free(Cfg *c)
 {
 	if (!c) return;
@@ -1050,7 +1064,7 @@ int cfg_use_root(Cfg *c, const char *dir)
 {
 	c->root = path_kind(dir) == S_IFDIR ? resolved(c, dir) : NULL;
 	if (c->root) return 0;
-	fprintf(stderr, "bombus: --config-root wants a directory that exists\n");
+	say(c, "bombus: --config-root wants a directory that exists\n");
 	return -1;
 }
 void cfg_use_editorconfig(Cfg *c) { c->editorconfig = 1; }
@@ -1061,11 +1075,11 @@ static int add_flag(Cfg *c, int layer, const char *flag, const char *k, const ch
 	int slot = slot_of(k);
 	if (slot < 0) {
 		const char *n = nearest(k, 0, 0);
-		if (n) fprintf(stderr, "bombus: %s: no option %s; did you mean %s?\n", flag, k, n);
-		else fprintf(stderr, "bombus: %s: no option %s (bombus --list-options lists them)\n", flag, k);
+		if (n) say(c, "bombus: %s: no option %s; did you mean %s?\n", flag, k, n);
+		else say(c, "bombus: %s: no option %s (bombus --list-options lists them)\n", flag, k);
 		return -1;
 	}
-	if (!slot_takes(slot, value)) { fprintf(stderr, "bombus: %s: %s: not one of its values: %s\n", flag, k, slot_values(slot, b, sizeof b)); return -1; }
+	if (!slot_takes(slot, value)) { say(c, "bombus: %s: %s: not one of its values: %s\n", flag, k, slot_values(slot, b, sizeof b)); return -1; }
 	Setting *s = keep(c, sizeof *s), ***end = layer == CFG_DEFAULT ? &c->defaults_end : &c->flags_end;
 	s->slot = slot, s->layer = layer, s->flag = shown;
 	strcpy(s->value, value);
@@ -1075,7 +1089,7 @@ static int add_flag(Cfg *c, int layer, const char *flag, const char *k, const ch
 int cfg_assign(Cfg *c, int layer, const char *flag, const char *a)
 {
 	const char *eq = strchr(a, '=');
-	if (!eq || eq == a) { fprintf(stderr, "bombus: %s wants KEY=VALUE\n", flag); return -1; }
+	if (!eq || eq == a) { say(c, "bombus: %s wants KEY=VALUE\n", flag); return -1; }
 	return add_flag(c, layer, flag, keep_text(c, a, (size_t)(eq - a)), eq + 1, flag);
 }
 int cfg_flag(Cfg *c, const char *flag, const char *k, const char *value) { return add_flag(c, CFG_FLAG, flag, k, value, flag); }
@@ -1118,9 +1132,9 @@ static int finish(Cfg *c, const BmOptions *base, CfgOptions *out)
 	if (!bm_options_check(&o, &e)) return 0;
 	int slot = e.key ? slot_of(e.key) : -1;
 	const Setting *s = slot >= 0 ? c->v[slot] : NULL;
-	if (s && s->file) fprintf(stderr, "%s:%zu:%zu: config: ", s->file, s->line, s->col);
-	else fprintf(stderr, "bombus: %s: ", s ? s->flag : "options");
-	fprintf(stderr, "%s: %s\n", e.key ? e.key : "options", e.why ? e.why : "not valid");
+	const char *k = e.key ? e.key : "options", *why = e.why ? e.why : "not valid";
+	if (s && s->file) say(c, "%s:%zu:%zu: config: %s: %s\n", s->file, s->line, s->col, k, why);
+	else say(c, "bombus: %s: %s: %s\n", s ? s->flag : "options", k, why);
 	return -1;
 }
 
@@ -1138,7 +1152,7 @@ static int resolve(Cfg *c, const char *path, const BmOptions *base, CfgOptions *
 	else if (c->root && !under(c->root, dir)) inside = 0;
 	if (c->given) {
 		char *gdir, *g = absolute(c, c->given, &gdir);
-		if (!g) { fprintf(stderr, "%s:1:1: config: cannot be read\n", c->given_shown); return -1; }
+		if (!g) { say(c, "%s:1:1: config: cannot be read\n", c->given_shown); return -1; }
 		if (!(c->used = load(c, g, gdir, c->given_shown, NULL, 0, 0))) return -1;
 	} else if (!c->no_config && inside) {
 		static const char *const names[] = { "bombus.toml", ".bombus.toml" };
@@ -1148,7 +1162,7 @@ static int resolve(Cfg *c, const char *path, const BmOptions *base, CfgOptions *
 		} while (!f && !(c->root && !strcmp(c->root, d)) && go_up(d));
 		if (f) {
 			char *real = c->root ? resolved(c, f) : NULL;
-			if (real && !under(c->root, real)) { fprintf(stderr, "%s:1:1: config: a link that leaves --config-root\n", shown_name(c, f)); return -1; }
+			if (real && !under(c->root, real)) { say(c, "%s:1:1: config: a link that leaves --config-root\n", shown_name(c, f)); return -1; }
 			if (!(c->used = load(c, f, d, shown_name(c, f), NULL, 0, 0))) return -1;
 		}
 	}
