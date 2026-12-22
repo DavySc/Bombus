@@ -4,6 +4,9 @@
 #ifndef BM_CONFIG_H
 #define BM_CONFIG_H
 #include <stdio.h>
+#ifdef _WIN32
+#include <wchar.h>
+#endif
 #include "bombus.h"
 
 typedef struct Cfg Cfg;
@@ -54,5 +57,11 @@ void cfg_print_inferred(const CfgOptions *o, const BmShown *shown, const BmInfer
                         const CfgPlace *left, size_t nleft, size_t wrong, size_t lines, int json);
 
 const char *cfg_severity_name(int severity);
+/* a path is UTF-8, on Windows too: the file at it for reading, or NULL (errno); the same path for a wide function there,
+   for the caller to free, or NULL (errno) */
+FILE *path_open(const char *path);
+#ifdef _WIN32
+wchar_t *path_wide(const char *path);
+#endif
 void json_string(FILE *o, const char *s);
 #endif

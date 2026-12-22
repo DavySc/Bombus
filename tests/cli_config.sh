@@ -22,7 +22,7 @@ refused() {
 PY=
 for c in python3 python; do if "$c" -c 1 >/dev/null 2>&1; then PY=$c; break; fi; done
 json() { [ -z "$PY" ] || "$PY" -I -c "import json, sys
-d = json.load(sys.stdin)
+d = json.load(sys.stdin.buffer)
 assert $2, d" < "$1" || bad "$3"; }
 
 # 1. discovery: the nearest file, bombus.toml before .bombus.toml, no file, --no-config, --config, stdin
@@ -393,6 +393,28 @@ json c.json "len(d['left']) == d['findings'] == 1 and d['left'][0]['file'] == 'i
 "$BIN" --infer i/tsql/x.sql nope.sql > out 2> /dev/null; [ $? -eq 2 ] && [ ! -s out ] || bad "--infer with a missing file"
 : > empty.sql; refused "the examples hold no SQL" --infer empty.sql
 refused "not for a report" --infer -w i/x.md
+
+# names outside ASCII, and outside any one code page of Windows: found, matched, extended, told in UTF-8, written
+for n in café Łódź 日本; do
+	mkdir -p "u/$n/$n" "u/in/$n"
+	for f in "u/$n/$n/$n.sql" "u/in/$n/x.sql"; do printf '%s\n' "$UGLY" > "$f"; done
+	echo 'keyword-case = "upper"' > "u/$n/$n.toml"
+	printf 'extends = "%s.toml"\n[[overrides]]\nfiles = ["%s/**"]\nindent.width = 2\n[[overrides]]\nfiles = ["%s.sql"]\ncomma = "leading"\n' "$n" "$n" "$n" > "u/$n/bombus.toml"
+	is "$n: extends" "$(opt keyword-case "u/$n/$n/$n.sql")" '"upper"'
+	is "$n: a pattern for a directory" "$(opt indent.width "u/$n/$n/$n.sql")" 2
+	is "$n: a pattern for a name" "$(opt comma "u/$n/$n/$n.sql")" '"leading"'
+	is "$n: the source" "$(src keyword-case "u/$n/$n/$n.sql")" "u/$n/$n.toml:1"
+	is "$n: --config-root, --stdin-filepath" "$("$BIN" --config-root "u/$n" --stdin-filepath "u/$n/new/x.sql" - < "u/$n/$n/$n.sql" 2>&1)" 'SELECT a, b FROM t'
+	is "$n: --config" "$("$BIN" --config "u/$n/$n.toml" "u/in/$n/x.sql" 2>&1 | tr -d '\r')" 'SELECT a, b FROM t'
+	"$BIN" --print-config --json "u/$n/$n/$n.sql" > c.json
+	json c.json "any(f.endswith('u/$n/$n.toml') for f in d['files'])" "$n: --print-config --json"
+	"$BIN" -w "u/$n/$n/$n.sql" 2> err || bad "$n: -w: $(cat err)"
+	is "$n: -w" "$(cat "u/$n/$n/$n.sql")" 'SELECT a, b FROM t'
+	is "$n: -w leaves no other file" "$(ls "u/$n/$n")" "$n.sql"
+	refused "u/$n/no.sql" "u/$n/no.sql"
+	echo 'x = 1' > "u/$n/bombus.toml"
+	refused "u/$n/bombus.toml:1:1: config: " "u/$n/$n/$n.sql"
+done
 [ -n "$PY" ] || [ "${REQUIRE_GOLDEN:-0}" != 1 ] || bad "no python for the JSON checks"
 [ $fail -eq 0 ] && echo "cli config: all passed$([ -n "$PY" ] || echo " (the JSON checks: SKIPPED, no python)")"
 exit $fail

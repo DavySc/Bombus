@@ -319,6 +319,10 @@ static int write_file(const char *path, const char *s, size_t n)
 	char *tmp = malloc(pl + 48);
 	if (!tmp) { free(real); return -1; }
 	int fd = -1;
+#ifdef _WIN32
+	wchar_t *wtmp = NULL, *wpath = path_wide(path);
+	if (!wpath) { free(tmp); return -1; }
+#endif
 	for (int tries = 0; tries < 100 && fd < 0; tries++) {
 #ifdef _WIN32
 		unsigned pid = (unsigned)GetCurrentProcessId();
@@ -327,13 +331,23 @@ static int write_file(const char *path, const char *s, size_t n)
 #endif
 		snprintf(tmp, pl + 48, "%s.bombus-%u-%u.tmp", path, pid, seq++);
 #ifdef _WIN32
-		fd = _open(tmp, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+		free(wtmp);
+		if (!(wtmp = path_wide(tmp))) break;
+		fd = _wopen(wtmp, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
 #else
 		fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, have_st ? (st.st_mode & 0777) : 0666);
 #endif
 		if (fd < 0 && errno != EEXIST) break;
 	}
-	if (fd < 0) { free(tmp); free(real); return -1; }
+	if (fd < 0) {
+		int e = errno;
+#ifdef _WIN32
+		free(wtmp), free(wpath);
+#endif
+		free(tmp), free(real);
+		errno = e;
+		return -1;
+	}
 	int ok = 1;
 	for (size_t at = 0; ok && at < n; ) {
 #ifdef _WIN32
@@ -346,7 +360,7 @@ static int write_file(const char *path, const char *s, size_t n)
 #ifdef _WIN32
 	ok = ok && _commit(fd) == 0;
 	ok = (_close(fd) == 0) && ok;
-	ok = ok && MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+	ok = ok && MoveFileExW(wtmp, wpath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 #else
 	if (ok && have_st) (void)fchmod(fd, st.st_mode & 07777);
 	ok = ok && fsync(fd) == 0;
@@ -354,7 +368,12 @@ static int write_file(const char *path, const char *s, size_t n)
 	ok = ok && rename(tmp, path) == 0;
 #endif
 	int e = errno;
+#ifdef _WIN32
+	if (!ok) _wremove(wtmp);
+	free(wtmp), free(wpath);
+#else
 	if (!ok) remove(tmp);
+#endif
 	free(tmp);
 	free(real);
 	errno = e;
@@ -713,7 +732,7 @@ static int cli(int argc, char **argv)
 		int from_stdin = !strcmp(path, "-");
 		if (from_stdin && in_place) { fprintf(stderr, "bombus: -w needs a FILE, not stdin\n"); status = 2; continue; }
 		r.name = from_stdin ? stdin_name : path;
-		FILE *f = from_stdin ? stdin : fopen(path, "rb");
+		FILE *f = from_stdin ? stdin : path_open(path);
 		if (!f) { perror(path); status = 2; continue; }
 		size_t n = 0;
 		too_big = 0;
@@ -759,8 +778,33 @@ static int cli(int argc, char **argv)
 	return status;
 }
 
+#ifdef _WIN32
+/* the arguments in UTF-8 (path_wide), with * and ? expanded or not as the C library's own start does; they live as long
+   as the process.  NULL: out of memory */
+extern int _dowildcard;
+typedef struct { int newmode; } StartInfo;   /* the C library has these two without a header */
+int __cdecl __wgetmainargs(int *argc, wchar_t ***argv, wchar_t ***env, int wildcards, StartInfo *info);
+static char **arguments(int *argc)
+{
+	wchar_t **w, **env;
+	StartInfo si = { 0 };
+	if (__wgetmainargs(argc, &w, &env, _dowildcard, &si)) return NULL;
+	char **a = calloc((size_t)*argc + 1, sizeof *a);
+	for (int i = 0; a && i < *argc; i++) {
+		int n = WideCharToMultiByte(CP_UTF8, 0, w[i], -1, NULL, 0, NULL, NULL);
+		if (n <= 0 || !(a[i] = malloc((size_t)n))) return NULL;
+		WideCharToMultiByte(CP_UTF8, 0, w[i], -1, a[i], n, NULL, NULL);
+	}
+	return a;
+}
+#endif
+
 int main(int argc, char **argv)
 {
+#ifdef _WIN32
+	argv = arguments(&argc);
+	if (!argv) { fputs("bombus: out of memory\n", stderr); return 2; }
+#endif
 	int r = cli(argc, argv);
 	free(g_files);   /* every return of cli: no leak */
 	free(g_options);

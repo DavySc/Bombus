@@ -125,6 +125,48 @@ const char *cfg_severity_name(int s)
 	return s >= BMS_OFF && s <= BMS_ERROR ? names[s - 1] : "error";
 }
 
+/* ---- files ----
+   A path is UTF-8 in the whole command, as in bombus.toml.  Windows' char functions read one in the code page of the
+   machine, which has no place for most names: there the wide ones are called. */
+
+#ifdef _WIN32
+wchar_t *path_wide(const char *path)
+{
+	int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+	wchar_t *w = n > 0 ? malloc((size_t)n * sizeof *w) : NULL;
+	if (!w) { errno = n > 0 ? ENOMEM : ENOENT; return NULL; }
+	MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, w, n);
+	return w;
+}
+#endif
+FILE *path_open(const char *path)
+{
+#ifdef _WIN32
+	wchar_t *w = path_wide(path);
+	FILE *f = w ? _wfopen(w, L"rb") : NULL;
+	int e = errno;
+	free(w);
+	errno = e;
+	return f;
+#else
+	return fopen(path, "rb");
+#endif
+}
+/* the S_IFMT bits of what is at path, 0: nothing */
+static int path_kind(const char *path)
+{
+#ifdef _WIN32
+	struct _stat64 st;
+	wchar_t *w = path_wide(path);
+	int r = w ? _wstat64(w, &st) : -1;
+	free(w);
+#else
+	struct stat st;
+	int r = stat(path, &st);
+#endif
+	return r ? 0 : (int)(st.st_mode & S_IFMT);
+}
+
 /* ---- slots ---- */
 
 enum { S_DIALECT, S_TEMPLATE, S_TAB_WIDTH, S_EXTRA };   /* after the library's options */
@@ -250,12 +292,17 @@ static void slashes(char *s)
 static char *resolved(Cfg *c, const char *path)
 {
 #ifdef _WIN32
-	char *b = keep(c, 32768);
-	HANDLE h = CreateFileA(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+	wchar_t *w = path_wide(path);
+	HANDLE h = !w ? INVALID_HANDLE_VALUE : CreateFileW(w, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+	free(w);
 	if (h == INVALID_HANDLE_VALUE) return NULL;
-	DWORD k = GetFinalPathNameByHandleA(h, b, 32767, 0);
+	wchar_t *f = keep(c, 32768 * sizeof *f);
+	DWORD k = GetFinalPathNameByHandleW(h, f, 32767, 0);
 	CloseHandle(h);
-	if (!k || k >= 32767) return NULL;
+	int u = k && k < 32767 ? WideCharToMultiByte(CP_UTF8, 0, f, -1, NULL, 0, NULL, NULL) : 0;
+	if (u <= 0) return NULL;
+	char *b = keep(c, (size_t)u);
+	WideCharToMultiByte(CP_UTF8, 0, f, -1, b, u, NULL, NULL);
 	if (!strncmp(b, "\\\\?\\UNC\\", 8)) b += 6, b[0] = '\\';
 	else if (!strncmp(b, "\\\\?\\", 4)) b += 4;
 	slashes(b);
@@ -342,11 +389,7 @@ static int go_up(char *d)
 	*s = 0;
 	return 1;
 }
-static int is_file(const char *path)
-{
-	struct stat st;
-	return stat(path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG;
-}
+static int is_file(const char *path) { return path_kind(path) == S_IFREG; }
 /* a configuration file, or a link to one that is not there: that is an error to report, not a file to pass over */
 static int is_config(const char *path)
 {
@@ -830,7 +873,7 @@ static int parse(Cfg *c, File *f)
 static const char *slurp(Cfg *c, const char *path, char **text, size_t *n)
 {
 	errno = 0;
-	FILE *in = fopen(path, "rb");
+	FILE *in = path_open(path);
 	if (!in) return errno ? strerror(errno) : "cannot open it";
 	*text = keep(c, FILE_MAX + 2);
 	*n = fread(*text, 1, FILE_MAX + 1, in);
@@ -1005,8 +1048,7 @@ void cfg_use_file(Cfg *c, const char *file)
 }
 int cfg_use_root(Cfg *c, const char *dir)
 {
-	struct stat st;
-	c->root = stat(dir, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR ? resolved(c, dir) : NULL;
+	c->root = path_kind(dir) == S_IFDIR ? resolved(c, dir) : NULL;
 	if (c->root) return 0;
 	fprintf(stderr, "bombus: --config-root wants a directory that exists\n");
 	return -1;
