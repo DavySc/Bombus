@@ -67,7 +67,7 @@ esac
 "$BIN" --version | grep -q '^[a-z]* [0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$' || bad "--version"
 printf 'select a,b\nfrom t\nwhere x=1 or y=2\n' > "$D/j.sql"
 "$BIN" --check --lint --json "$D/j.sql" 2> "$D/j.json" >/dev/null
-[ "$(grep -c '^{"file":.*"line":[0-9]*,"column":[0-9]*,"offset":[0-9]*,"rule":"[a-z]*","lint":\(true\|false\),"message":".*}$' "$D/j.json")" -eq "$(wc -l < "$D/j.json")" ] && [ -s "$D/j.json" ] || bad "--json lines"
+[ "$(grep -c '^{"file":.*"line":[0-9]*,"column":[0-9]*,"offset":[0-9]*,"rule":"[a-z]*","lint":\(true\|false\),"severity":"[a-z]*","message":".*}$' "$D/j.json")" -eq "$(wc -l < "$D/j.json")" ] && [ -s "$D/j.json" ] || bad "--json lines"
 printf 'select Id\nfrom t\n' > "$D/l.sql"
 "$BIN" --check --lint -q "$D/l.sql"; [ $? -eq 0 ] || bad "--check --lint with only lint findings is not exit 0"
 "$BIN" --check --lint-error -q "$D/l.sql"; [ $? -eq 1 ] || bad "--lint-error is not exit 1"

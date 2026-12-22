@@ -70,12 +70,12 @@ static void whitespace(C *c)
 {
 	Bm *m = c->m;
 	const char *s = m->src;
-	int crlf = bm_eol(m, NULL);
+	int crlf = bm_eol(m, NULL), forced = m->st.eol != BMS_EOL_KEEP;
 	/* gaps between tokens (and before the first, after the last) */
 	for (size_t i = 0; i <= m->nt; i++) {
 		size_t gs = i ? m->t[i - 1].e : 0, ge = i < m->nt ? m->t[i].s : m->len;
 		int skip = bm_kept_gap(m, &c->f, i);
-		int generic = (i < m->nt && c->mode[i] == MODE_GENERIC) || (i && c->mode[i - 1] == MODE_GENERIC);
+		int generic = i && c->mode[i - 1] == MODE_GENERIC;   /* the printer keeps the gap after its tokens (before the first: `if @x = 1 set ..` it writes) */
 		if (skip) continue;
 		/* a line comment's own trailing whitespace */
 		if (i && m->t[i - 1].kind == T_LCOMMENT && c->mode[i - 1] != MODE_SKIP) {   /* not a kept comment */
@@ -88,16 +88,22 @@ static void whitespace(C *c)
 		if (bm_kept_start(m, &c->f, i)) for (size_t j = ge; j-- > gs; ) if (s[j] == '\n') { end = j + 1; break; }
 		size_t lastnl = SIZE_MAX;   /* the last line break of the gap: what follows it is a line's indentation */
 		for (size_t j = end; j-- > gs; ) if (s[j] == '\n') { lastnl = j; break; }
+		size_t ls = lastnl != SIZE_MAX ? lastnl + 1 : i ? SIZE_MAX : gs;   /* where that indentation starts; SIZE_MAX: token i does not start a line */
+		if (!i && ls == 0 && m->len >= 3 && !memcmp(s, "\xEF\xBB\xBF", 3)) ls = 3;
 		for (size_t j = gs; j < end; j++) {
 			if (s[j] == '\r' && (j + 1 >= m->len || s[j + 1] != '\n')) bm_finding_fix(m, j, BM_WHITESPACE, "a CR that is no line end", "use LF or CRLF line ends", -1, -1);
 			else if (s[j] == '\f' || s[j] == '\v') bm_finding_fix(m, j, BM_WHITESPACE, "a form feed or vertical tab", "remove it", -1, -1);
 			if (s[j] == '\n') {
-				if ((j > gs && s[j - 1] == '\r') != (crlf != 0)) bm_finding_fix(m, j, BM_WHITESPACE, crlf ? "an LF line end in a file of CRLF line ends" : "a CRLF line end in a file of LF line ends", "use the line end of the file's first line break throughout", -1, -1);
+				if ((j > gs && s[j - 1] == '\r') != (crlf != 0)) bm_finding_fix(m, j, BM_WHITESPACE, forced ? (crlf ? "an LF line end: the style's is CRLF" : "a CRLF line end: the style's is LF") : crlf ? "an LF line end in a file of CRLF line ends" : "a CRLF line end in a file of LF line ends",
+				                                                                    forced ? "use the style's line end throughout" : "use the line end of the file's first line break throughout", -1, -1);
 				size_t k = j;
 				if (k > gs && s[k - 1] == '\r') k--;
 				if (k > gs && (s[k - 1] == ' ' || s[k - 1] == '\t')) bm_finding_fix(m, k - 1, BM_WHITESPACE, "whitespace at the end of the line", "remove it", -1, -1);
-			} else if (s[j] == '\t' && (!generic || j > lastnl)) bm_finding_fix(m, j, BM_WHITESPACE, "a tab", "indent and separate with spaces", -1, -1);   /* a generic statement keeps its gaps, not the indentation of its lines */
+			} else if (s[j] == '\t' && (!generic || j > lastnl) && !(m->st.tabs && i < m->nt && j >= ls)) bm_finding_fix(m, j, BM_WHITESPACE, "a tab", "indent and separate with spaces", -1, -1);   /* a generic statement keeps its gaps, not the indentation of its lines */
 		}
+		if (m->st.tabs && ls < ge && i < m->nt && end == ge && !bm_indent_ok(&m->st, s + ls, ge - ls))
+			bm_finding_fix(m, ls, BM_WHITESPACE, "an indentation not in tabs", "indent with tabs, and with fewer spaces than a tab after them", -1, -1);
+		if (i == m->nt && bm_needs_final_eol(m, &c->f)) bm_finding_fix(m, m->t[i - 1].e, BM_WHITESPACE, "no line break at the end of the text", "end the last line with one", -1, -1);
 		if (i == m->nt) {   /* the end of the text without a line break after it */
 			size_t k = ge;
 			while (k > gs && (s[k - 1] == ' ' || s[k - 1] == '\t')) k--;
@@ -109,7 +115,7 @@ static void whitespace(C *c)
 /* blank lines (brk.c) */
 static void blank_verdict(void *ctx, size_t t, int act, const char *why)
 {
-	find_fix(ctx, t, BM_BLANK, why, act == V_BLANKS ? "keep one blank line" : "remove the blank line");
+	find_fix(ctx, t, BM_BLANK, why, act == V_BLANKS ? (((C *)ctx)->m->st.max_blank == 1 ? "keep one blank line" : "remove the blank lines too many") : "remove the blank line");
 }
 static void blanks(C *c)
 {
@@ -156,7 +162,7 @@ static void cases(C *c)
 	for (size_t i = 0; i < c->m->nt; i++) {
 		const char *why;
 		int rule = bm_case_rule(c->m, &c->f, i, &why);
-		if (rule) find_fix(c, i, rule, why, rule == BM_CASE ? "write it in lowercase" : "write the name in lowercase, where it is defined too");
+		if (rule) find_fix(c, i, rule, why, rule == BM_CASE ? (bm_case_target(c->m, &c->f, i) == BMS_UPPER ? "write it in capitals" : "write it in lowercase") : "write the name in lowercase, where it is defined too");
 	}
 }
 
@@ -286,7 +292,7 @@ static int *argument_counts(Bm *m)
 static void versions(C *c)
 {
 	Bm *m = c->m;
-	int oldest = bm_sql_server_oldest(m->today ? m->today : bm_today());
+	int oldest = m->st.target ? m->st.target : bm_sql_server_oldest(m->today ? m->today : bm_today());
 	int *ac = NULL;   /* argument counts of the calls, built when the first substring( needs them */
 	/* every token, also in text kept as written: this is about the tokens, not the layout */
 	for (size_t i = 0; i < m->nt; i++) {
@@ -322,18 +328,18 @@ static void versions(C *c)
 static void lint(C *c)
 {
 	Bm *m = c->m;
-	/* lines wider than 150 columns (the width model of bm_col_after: a tab is up to tab_width, a wide character 2) */
+	/* lines wider than the limit (the width model of bm_col_after: a tab is up to tab_width, a wide character 2) */
 	{
 		size_t bom = m->len >= 3 && !memcmp(m->src, "\xEF\xBB\xBF", 3) ? 3 : 0, ls = bom;   /* a byte order mark is no column */
-		uint32_t cp = 0;
+		uint32_t cp = 0, limit = m->st.long_limit;
 		for (size_t b = bom; b <= m->len; ) {
 			if (b == m->len || m->src[b] == '\n') {
-				if (cp > 150) bm_finding_fix(m, ls, BM_LONG, "a line over 150 characters", "break it before a clause, after a comma, or before and/or or an operator", 150, (int)cp);
+				if (cp > limit) bm_finding_fix(m, ls, BM_LONG, limit == 150 ? "a line over 150 characters" : "a line longer than the style allows", "break it before a clause, after a comma, or before and/or or an operator", (int)limit, (int)cp);
 				ls = b + 1, cp = 0;
 				b++;
 			} else {
 				size_t l;
-				cp = bm_col_step(m->src + b, m->len - b, &l, cp, m->tab);
+				cp = bm_col_step(m->src + b, m->len - b, &l, cp, m->st.tabw);
 				b += l;
 			}
 		}
@@ -359,7 +365,7 @@ static void lint(C *c)
 			/* the statement before it in the same list is a DECLARE too (T-SQL:
 			   Db2 and PostgreSQL declare one type per declare) */
 			uint32_t prev = c->prev[i];
-			if (prev != UINT32_MAX && m->n[prev].kind == N_DECLARE && !(m->opts & BM_OPT_DIALECT))
+			if (prev != UINT32_MAX && m->n[prev].kind == N_DECLARE)
 				bm_finding_fix(m, m->t[n->a].s, BM_DECLARE, "a declare right after a declare", "declare the variables in one declare, separated by commas", -1, -1);
 			break;
 		}
@@ -371,8 +377,8 @@ static void lint(C *c)
 		}
 		}
 	}
-	/* T-SQL newer than the oldest supported SQL Server (Db2 and PostgreSQL have their own) */
-	if (!(m->opts & BM_OPT_DIALECT)) versions(c);
+	/* T-SQL newer than the oldest supported SQL Server (off in Db2 and PostgreSQL, which have their own) */
+	if (m->st.sev[BM_VERSION] != BMS_OFF) versions(c);
 }
 
 /* ---- indentation ----
@@ -416,6 +422,7 @@ static void indentation(C *c)
 	for (size_t t = 0; t < m->nt; t++) {
 		if (!(c->tf[t] & TF_FIRST) || !placed(c, t)) continue;
 		if (m->t[t].kind == T_PARAM) { c->st->param_lines++; continue; }
+		if (bm_kept_gap(m, &c->f, t)) { c->st->unchecked_lines++; continue; }   /* the line of a `-- fmt: on`: the gap before it is kept as written */
 		int32_t col = (int32_t)c->col[t];
 		if (is_comment_kind(m->t[t].kind)) {
 			size_t nx = t + 1;
@@ -439,7 +446,7 @@ static void indentation(C *c)
 
 static void break_verdict(void *ctx, size_t t, int act, const char *why)
 {
-	find_fix(ctx, t, BM_BREAK, why, act == V_BREAK ? "start a new line here" : act == V_MOVE ? "move it to the end of the line before" : "join it to the line before");
+	find_fix(ctx, t, BM_BREAK, why, act == V_BREAK ? "start a new line here" : act == V_MOVE ? "move it to the end of the line before" : act == V_LEAD ? "start the line with the comma" : "join it to the line before");
 }
 static void breaks(C *c)
 {

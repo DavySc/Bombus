@@ -1,7 +1,7 @@
 {
   "name": "bombus",
   "displayName": "Bombus",
-  "description": "Formats T-SQL in the Bombus code style",
+  "description": "Formats T-SQL in the Bombus code style, or in one derived from examples of yours",
   "version": "0.5.4",
   "publisher": "local",
   "private": true,
@@ -20,11 +20,18 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "A workspace cannot make Bombus run its own program: bombus.path is read from your user settings only."
+      "description": "A workspace cannot make Bombus run its own program: bombus.path is read from your user settings only. A bombus.toml can only change the style; bombus.config.path is read from an untrusted workspace's settings only once you trust it.",
+      "restrictedConfigurations": [
+        "bombus.config.path"
+      ]
     }
   },
   "contributes": {
     "commands": [
+      {
+        "command": "bombus.configureStyle",
+        "title": "Bombus: Configure Style"
+      },
       {
         "command": "bombus.selectDialect",
         "title": "Bombus: Select SQL Dialect"
@@ -32,6 +39,18 @@
       {
         "command": "bombus.toggleTemplate",
         "title": "Bombus: Toggle Template Mode"
+      },
+      {
+        "command": "bombus.deriveStyle",
+        "title": "Bombus: Derive Style From This File"
+      },
+      {
+        "command": "bombus.deriveStyleFromFolder",
+        "title": "Bombus: Derive Style From Folder..."
+      },
+      {
+        "command": "bombus.showConfiguration",
+        "title": "Bombus: Show Configuration For This File"
       }
     ],
     "configuration": {
@@ -47,7 +66,7 @@
           "type": "boolean",
           "default": false,
           "scope": "resource",
-          "description": "The files are code-generator templates ([PARAM] placeholders, pieces of statements): bombus -t."
+          "description": "The files are code-generator templates ([PARAM] placeholders, pieces of statements); a template in bombus.toml wins."
         },
         "bombus.dialect": {
           "type": "string",
@@ -63,7 +82,7 @@
           ],
           "default": "tsql",
           "scope": "resource",
-          "description": "The SQL dialect of the files (set it per folder or workspace). The style is the T-SQL one wherever the dialects agree."
+          "description": "The SQL dialect of the files (set it per folder or workspace; a dialect in bombus.toml wins). The style is the T-SQL one wherever the dialects agree."
         },
         "bombus.maxFileSize": {
           "type": "number",
@@ -93,6 +112,511 @@
             "oracle-sql"
           ],
           "description": "The language modes Bombus formats and checks (reload the window after a change). oracle-sql is there because Oracle SQL Developer claims .sql files."
+        },
+        "bombus.config.enable": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "description": "Use the bombus.toml (or .bombus.toml) nearest to the file, up to its workspace folder."
+        },
+        "bombus.config.path": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "description": "Use this configuration file and do not search for one. Relative to the workspace folder, and ignored when it is outside it."
+        },
+        "bombus.config.useEditorConfig": {
+          "type": "boolean",
+          "default": false,
+          "scope": "resource",
+          "description": "Also read indentation, line ends and the line length from .editorconfig (a bombus.toml wins)."
+        },
+        "bombus.style": {
+          "type": "object",
+          "default": {},
+          "scope": "resource",
+          "description": "Layout options that differ from the Bombus style, with the keys of bombus.toml, which wins where it sets the same option. To derive them from your code, run \"Bombus: Derive Style From This File\".",
+          "properties": {
+            "preset": {
+              "type": "string",
+              "enum": [
+                "bombus"
+              ],
+              "default": "bombus",
+              "description": "The named style the other options change."
+            },
+            "indent.style": {
+              "type": "string",
+              "enum": [
+                "space",
+                "tab"
+              ],
+              "default": "space",
+              "description": "Indent with spaces or with tabs (and fewer spaces than a tab where the column needs them)."
+            },
+            "indent.width": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 8,
+              "default": 4,
+              "description": "The columns of one indent, and of a tab when indenting with tabs."
+            },
+            "keyword-case": {
+              "type": "string",
+              "enum": [
+                "lower",
+                "upper",
+                "keep"
+              ],
+              "default": "lower",
+              "description": "The case of keywords."
+            },
+            "function-case": {
+              "type": "string",
+              "enum": [
+                "lower",
+                "upper",
+                "keep"
+              ],
+              "default": "lower",
+              "description": "The case of built-in functions and @@ functions."
+            },
+            "type-case": {
+              "type": "string",
+              "enum": [
+                "lower",
+                "upper",
+                "keep"
+              ],
+              "default": "lower",
+              "description": "The case of built-in types."
+            },
+            "comma": {
+              "type": "string",
+              "enum": [
+                "trailing",
+                "leading"
+              ],
+              "default": "trailing",
+              "description": "In a list over more lines: the comma at the end of a line or at the start of the next."
+            },
+            "lists.select": {
+              "type": "string",
+              "enum": [
+                "keep",
+                "vertical"
+              ],
+              "default": "keep",
+              "description": "A select list of two or more items: as the author wrote it, or always one item per line."
+            },
+            "lists.first-item": {
+              "type": "string",
+              "enum": [
+                "own-line",
+                "same-line"
+              ],
+              "default": "own-line",
+              "description": "The first item of a select, group by or order by list over more lines: on a line of its own, or on the line of the keyword with the others under it."
+            },
+            "lists.group-by": {
+              "type": "string",
+              "enum": [
+                "keep",
+                "vertical"
+              ],
+              "default": "keep",
+              "description": "A group by list, as lists.select."
+            },
+            "lists.order-by": {
+              "type": "string",
+              "enum": [
+                "keep",
+                "vertical"
+              ],
+              "default": "keep",
+              "description": "A query's order by list, as lists.select."
+            },
+            "lists.declare": {
+              "type": "string",
+              "enum": [
+                "keep",
+                "vertical"
+              ],
+              "default": "keep",
+              "description": "The variables of a declare, as lists.select."
+            },
+            "lists.set": {
+              "type": "string",
+              "enum": [
+                "keep",
+                "vertical"
+              ],
+              "default": "keep",
+              "description": "The assignments of an update, as lists.select."
+            },
+            "lists.exec": {
+              "type": "string",
+              "enum": [
+                "keep",
+                "vertical"
+              ],
+              "default": "keep",
+              "description": "The parameters of an exec, as lists.select."
+            },
+            "joins.on": {
+              "type": "string",
+              "enum": [
+                "own-line",
+                "join-line"
+              ],
+              "default": "own-line",
+              "description": "In a query over more lines: a join's on on a line of its own, or on the line of its join."
+            },
+            "case.then": {
+              "type": "string",
+              "enum": [
+                "keep",
+                "own-line",
+                "when-line"
+              ],
+              "default": "keep",
+              "description": "In a searched case over more lines: then as the author wrote the first, on its own line, or on its when's line."
+            },
+            "align.conditions": {
+              "type": "string",
+              "enum": [
+                "right",
+                "indent",
+                "under",
+                "operand"
+              ],
+              "default": "right",
+              "description": "And/or starting a line: right-aligned with its where/having/when, one indent in from that line, under that word, or under the first condition."
+            },
+            "align.join-conditions": {
+              "type": "string",
+              "enum": [
+                "right",
+                "indent",
+                "under",
+                "operand"
+              ],
+              "default": "right",
+              "description": "And/or of a join's on starting a line, as align.conditions."
+            },
+            "clauses.where": {
+              "type": "string",
+              "enum": [
+                "same-line",
+                "own-line"
+              ],
+              "default": "same-line",
+              "description": "In a query over more lines: the first condition on the line of its where or having, or that word alone on its line."
+            },
+            "clauses.set": {
+              "type": "string",
+              "enum": [
+                "same-line",
+                "own-line"
+              ],
+              "default": "same-line",
+              "description": "In a list of assignments over more lines: the first on the line of its set, or set alone on its line."
+            },
+            "align.join": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 12,
+              "default": 0,
+              "description": "The columns a join is indented from its from."
+            },
+            "align.join-on": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 12,
+              "default": 2,
+              "description": "The columns an on starting a line is indented from its join."
+            },
+            "align.nested-join": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 12,
+              "default": 5,
+              "description": "The columns a nested join is indented from its outer join."
+            },
+            "align.routine-parameters": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 12,
+              "default": 3,
+              "description": "The columns a parameter is indented from its create."
+            },
+            "align.declare": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 12,
+              "default": 8,
+              "description": "The columns the variables after the first are indented from their declare."
+            },
+            "align.set": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 12,
+              "default": 4,
+              "description": "The columns the assignments after the first are indented from their set."
+            },
+            "align.leading-comma": {
+              "type": "string",
+              "enum": [
+                "hang",
+                "item"
+              ],
+              "default": "hang",
+              "description": "With comma = leading: the comma left of the items' column, or at it."
+            },
+            "align.comma-space": {
+              "type": "string",
+              "enum": [
+                "space",
+                "none"
+              ],
+              "default": "space",
+              "description": "After a comma that starts a line: a space, or none."
+            },
+            "align.ctes": {
+              "type": "string",
+              "enum": [
+                "first",
+                "with"
+              ],
+              "default": "first",
+              "description": "The ctes after the first: under the first, or under their with."
+            },
+            "align.values": {
+              "type": "string",
+              "enum": [
+                "insert",
+                "first"
+              ],
+              "default": "insert",
+              "description": "The rows after the first of a values with its first row on its line: under the insert, or under the first row."
+            },
+            "blank-lines.max": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3,
+              "default": 1,
+              "description": "The blank lines that may stand in a row."
+            },
+            "blank-lines.in-blocks": {
+              "type": "string",
+              "enum": [
+                "remove",
+                "keep"
+              ],
+              "default": "remove",
+              "description": "Blank lines after begin and before end."
+            },
+            "blank-lines.in-queries": {
+              "type": "string",
+              "enum": [
+                "remove",
+                "keep"
+              ],
+              "default": "remove",
+              "description": "Blank lines inside a query (around a top-level union they always stay)."
+            },
+            "end-of-line": {
+              "type": "string",
+              "enum": [
+                "keep",
+                "lf",
+                "crlf"
+              ],
+              "default": "keep",
+              "description": "The line end: that of the text's first line, LF or CRLF."
+            },
+            "final-newline": {
+              "type": "string",
+              "enum": [
+                "keep",
+                "always"
+              ],
+              "default": "keep",
+              "description": "A line break at the end of the text: as written, or always."
+            }
+          },
+          "additionalProperties": false
+        },
+        "bombus.rules": {
+          "type": "object",
+          "default": {},
+          "scope": "resource",
+          "description": "Severity by rule: off, info, warning or error. What formatting fixes cannot be off. A bombus.toml wins.",
+          "properties": {
+            "whitespace": {
+              "type": "string",
+              "enum": [
+                "info",
+                "warning",
+                "error"
+              ],
+              "default": "info",
+              "description": "Severity of the whitespace findings."
+            },
+            "space": {
+              "type": "string",
+              "enum": [
+                "info",
+                "warning",
+                "error"
+              ],
+              "default": "info",
+              "description": "Severity of the space findings."
+            },
+            "case": {
+              "type": "string",
+              "enum": [
+                "info",
+                "warning",
+                "error"
+              ],
+              "default": "info",
+              "description": "Severity of the case findings."
+            },
+            "blank": {
+              "type": "string",
+              "enum": [
+                "info",
+                "warning",
+                "error"
+              ],
+              "default": "info",
+              "description": "Severity of the blank findings."
+            },
+            "indent": {
+              "type": "string",
+              "enum": [
+                "info",
+                "warning",
+                "error"
+              ],
+              "default": "info",
+              "description": "Severity of the indent findings."
+            },
+            "break": {
+              "type": "string",
+              "enum": [
+                "info",
+                "warning",
+                "error"
+              ],
+              "default": "info",
+              "description": "Severity of the break findings."
+            },
+            "long": {
+              "type": "string",
+              "enum": [
+                "off",
+                "info",
+                "warning",
+                "error"
+              ],
+              "default": "warning",
+              "description": "Severity of the long lint."
+            },
+            "caps": {
+              "type": "string",
+              "enum": [
+                "off",
+                "info",
+                "warning",
+                "error"
+              ],
+              "default": "warning",
+              "description": "Severity of the caps lint."
+            },
+            "or": {
+              "type": "string",
+              "enum": [
+                "off",
+                "info",
+                "warning",
+                "error"
+              ],
+              "default": "warning",
+              "description": "Severity of the or lint."
+            },
+            "declare": {
+              "type": "string",
+              "enum": [
+                "off",
+                "info",
+                "warning",
+                "error"
+              ],
+              "default": "warning",
+              "description": "Severity of the declare lint (T-SQL only)."
+            },
+            "columns": {
+              "type": "string",
+              "enum": [
+                "off",
+                "info",
+                "warning",
+                "error"
+              ],
+              "default": "warning",
+              "description": "Severity of the columns lint."
+            },
+            "comment": {
+              "type": "string",
+              "enum": [
+                "off",
+                "info",
+                "warning",
+                "error"
+              ],
+              "default": "warning",
+              "description": "Severity of the comment lint."
+            },
+            "version": {
+              "type": "string",
+              "enum": [
+                "off",
+                "info",
+                "warning",
+                "error"
+              ],
+              "default": "info",
+              "description": "Severity of the version lint (T-SQL only)."
+            }
+          },
+          "additionalProperties": false
+        },
+        "bombus.maxLineLength": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 40,
+          "maximum": 10000,
+          "default": null,
+          "scope": "resource",
+          "description": "The columns a line may have before the long rule reports it (empty: 150, or what bombus.toml says). Bombus never breaks a line for its length."
+        },
+        "bombus.tsql.targetVersion": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "2016",
+            "2017",
+            "2019",
+            "2022",
+            "2025"
+          ],
+          "default": "auto",
+          "scope": "resource",
+          "description": "The oldest SQL Server version the code must run on (the version rule); auto: the oldest in mainstream support, or what bombus.toml says."
         }
       }
     },

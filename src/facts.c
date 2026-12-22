@@ -55,7 +55,7 @@ int bm_facts(Bm *m, Facts *c)
 		while (b < t->s) {
 			if (m->src[b] == '\n') { line++, col = 0, first = 1; b++; continue; }
 			size_t l;
-			col = bm_col_step(m->src + b, t->s - b, &l, (uint32_t)col, m->tab);
+			col = bm_col_step(m->src + b, t->s - b, &l, (uint32_t)col, m->st.tabw);
 			b += l;
 		}
 		c->line[i] = (uint32_t)line, c->col[i] = (uint32_t)col;
@@ -63,7 +63,7 @@ int bm_facts(Bm *m, Facts *c)
 		while (b < t->e) {
 			if (m->src[b] == '\n') { line++, col = 0, c->tf[i] |= TF_MULTI; b++; continue; }
 			size_t l;
-			col = bm_col_step(m->src + b, t->e - b, &l, (uint32_t)col, m->tab);
+			col = bm_col_step(m->src + b, t->e - b, &l, (uint32_t)col, m->st.tabw);
 			b += l;
 		}
 	}

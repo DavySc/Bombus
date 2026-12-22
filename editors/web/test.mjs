@@ -102,6 +102,78 @@ try { mf.format('select 1', { dialect: 'oracle' }); } catch { threw = true; }
 same('a bad dialect throws', 'true', String(threw));
 same('still works after it', 'select 1\n', mf.format('select 1\n').text);
 
+// ---- styles ----
+
+const throws = (what, f, why) => { let e; try { f(); } catch (x) { e = x; } same(what, `RangeError ${why}`, e ? `${e.name} ${e.message}` : 'nothing thrown'); };
+throws('a bad key throws', () => mf.format('select 1', { style: { 'keyword-cas': 'upper' } }), 'bombus: style "keyword-cas" = "upper": no such option');
+throws('a bad value throws', () => mf.check('select 1', { style: { 'indent.width': 9 } }), 'bombus: style "indent.width" = "9": a whole number in its range');
+throws('a boolean is no value of an option yet', () => mf.format('select 1', { style: { comma: true } }), 'bombus: style "comma" = "true": not one of its values');
+throws('a NUL hides nothing', () => mf.format('select 1', { style: { comma: 'leading\0x' } }), 'bombus: style "comma" = "leading\\u0000x": a NUL character');
+same('an unset key is the default', 'select 1\n', mf.format('SELECT 1\n', { style: { comma: undefined } }).text);
+
+// the options, against the command's list
+const parse = text => { try { return JSON.parse(text); } catch (e) { return `not JSON: ${e.message}`; } };
+const run = (args, input = '') => spawnSync(exe, args, { input: Buffer.from(input, 'utf8'), maxBuffer: 1 << 28 });
+const options = mf.options(), byKey = new Map(options.map(o => [o.key, o]));
+{
+	const list = parse(run(['--list-options', '--json']).stdout.toString('utf8'));
+	const flat = o => JSON.stringify([o.key, o.doc, o.kind, o.values ?? null, o.min ?? null, o.max ?? null, String(o.default), !!o.layout, !!o.advanced]);
+	same('options()', Array.isArray(list) ? list.map(flat).join('\n') : String(list), options.map(flat).join('\n'));
+}
+
+// every value of every option, and a few whole styles, against --set
+const text = `CREATE PROCEDURE dbo.p
+  @id INT, @n INT = 0
+AS
+BEGIN
+
+  DECLARE @a INT = 1, @b VARCHAR(10);
+  SELECT t.id, COUNT(*) AS n, CASE
+      WHEN t.x = 1 THEN 'a' ELSE 'b' END AS c
+  FROM t INNER JOIN u ON u.id = t.id
+      AND u.x = 1
+  WHERE t.a = 1
+    OR t.b = 2
+  GROUP BY t.id, t.x
+  ORDER BY t.id, n;
+
+
+  UPDATE t SET a = 1, B = 2 WHERE id = @id;
+END
+`;
+const set = style => Object.entries(style).flatMap(([k, v]) => ['--set', `${k}=${v}`]);
+function styled(name, style, input = text) {
+	const s = JSON.stringify(style), of = args => cli(['--no-config', ...set(style), ...args, '--name', '-'], input);
+	const w = mf.format(input, { style, lint: true });
+	same(`${name} ${s}: format`, of(['-q']).out, w.text);
+	same(`${name} ${s}: findings`, of(['--lint']).err, lines(w.findings));
+	same(`${name} ${s}: check`, of(['--check']).err, lines(mf.check(input, { style })));
+	// the severities
+	const json = of(['--check', '--lint', '--json']).err.split('\n').filter(Boolean).map(l => { const f = JSON.parse(l); return `${f.line}:${f.column} ${f.rule} ${f.severity} ${f.lint}`; });
+	same(`${name} ${s}: severities`, json.join('\n'), mf.check(input, { style, lint: true }).map(f => `${f.line}:${f.column} ${f.rule} ${f.severity} ${f.lint}`).join('\n'));
+}
+for (const o of options) for (const v of o.values ?? [o.min, Math.min(o.max, o.min + 1), o.max]) styled('option', { [o.key]: v });
+const whole = [
+	{ 'indent.style': 'tab', 'keyword-case': 'upper', 'lists.select': 'vertical', 'align.conditions': 'indent', 'end-of-line': 'crlf' },
+	{ 'indent.width': 2, 'keyword-case': 'upper', 'function-case': 'upper', 'type-case': 'upper', comma: 'leading', 'joins.on': 'join-line', 'align.conditions': 'under' },
+	{ 'lint.or': 'error', 'lint.caps': 'off', 'lint.space': 'warning', 'lint.long-limit': 40, 'tsql.target-version': 2016 },
+];
+for (const style of whole) styled('style', style);
+
+// a style from examples: the one they were written in, and what the command derives
+for (const style of whole.slice(0, 2)) {
+	const example = mf.format(text, { style }).text, r = mf.infer([example, example]);
+	same(`infer ${JSON.stringify(style)}: explains its examples`, example, mf.format(example, { style: r.style }).text);
+	same('infer: nothing left', '0', String(r.findings));
+	const j = parse(run(['--no-config', '--infer', '--json', '-'], example).stdout.toString('utf8')), one = mf.infer(example);
+	const mine = Object.entries(one.shown).map(([k, e]) => `${k} ${one.style[k] ?? byKey.get(k).default} ${e.how} ${e.places} ${e.against}`);
+	const theirs = Object.entries(j.options ?? {}).map(([k, e]) => `${k} ${e.value} ${e.how} ${e.places} ${e.against}`);
+	same('infer: as the command', theirs.join('\n'), mine.filter(l => (j.options ?? {})[l.split(' ')[0]]).join('\n'));
+	same('infer: the counts', `${j.findings} ${j.presetFindings} ${j.skipped} ${j.tokens}`, `${one.findings} ${one.presetFindings} ${one.skipped} ${one.tokens}`);
+}
+same('infer: no examples', '{} 0', (r => `${JSON.stringify(r.style)} ${r.tokens}`)(mf.infer([])));
+same('infer: non-ASCII examples keep their bounds', '0 2', (r => `${r.skipped} ${r.tokens / mf.infer("select 'é😀'\n").tokens}`)(mf.infer(["select 'é😀'\n", "select 'é😀'\n"])));
+
 // a text that grows the wasm memory past its cap (a shape the library knows to
 // be slow), and one too deep for the stack: each fails or finishes, and the
 // next call works on a fresh instance (the synthetic texts are in build/syn)

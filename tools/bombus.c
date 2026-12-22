@@ -17,16 +17,20 @@
 #include <unistd.h>
 #endif
 #include "bombus.h"
+#include "config.h"
 
 /* the release; build.sh checks it against the extension's package.json */
 #define BM_VERSION "0.5.4"
 static const char version_text[] = "bombus " BM_VERSION "\n";
 
 static const char usage_text[] =
-	"bombus: formats T-SQL in the Bombus code style, and checks it.\n"
+	"bombus: formats T-SQL, Db2 and PostgreSQL in the Bombus code style or in yours, and checks it.\n"
 	"\n"
 	"usage: bombus [-t] [--dialect D] [-w | --check] [--lint | --lint-error] [--json | --sarif] [-q] [--name NAME]\n"
-	"               [--range A:Z | --lines A:Z] [FILE... | -]\n"
+	"               [--range A:Z | --lines A:Z] [--set KEY=VALUE] [FILE... | -]\n"
+	"       bombus --infer FILE... > bombus.toml\n"
+	"       bombus --print-config [FILE] | --config-check [FILE...]\n"
+	"       bombus --explain NAME | --list-options | --list-rules\n"
 	"       bombus --version | --help\n"
 	"\n"
 	"  FILE / -     the text to format; - or no FILE reads stdin. The formatted\n"
@@ -37,10 +41,11 @@ static const char usage_text[] =
 	"               characters, capitals in a name, an OR without brackets, ...)\n"
 	"  --lint-error --lint, and exit 1 when it finds something\n"
 	"  --json       findings as one JSON object per line on stderr: file, line, column,\n"
-	"               offset (with --check; bytes in the input), rule, lint, message, fix,\n"
-	"               have/want (indent)\n"
+	"               offset (with --check; bytes in the input), rule, lint, severity, message,\n"
+	"               fix, have/want (indent)\n"
 	"  --sarif      with --check: the findings as one SARIF 2.1.0 document on stdout (GitHub code\n"
-	"               scanning, Azure DevOps); problems are errors, style findings warnings, lint notes\n"
+	"               scanning, Azure DevOps); problems are errors, style findings warnings, lint notes,\n"
+	"               unless the configuration gives the rule another severity\n"
 	"  -t           the text is a code-generator template ([PARAM] placeholders)\n"
 	"  --dialect D  the SQL dialect: tsql (default), db2 (Db2 for i SQL PL) or pg\n"
 	"               (PostgreSQL); the style is the T-SQL one wherever they agree\n"
@@ -57,6 +62,48 @@ static const char usage_text[] =
 	"  --lines A:Z  the same by line numbers (from 1, inclusive): format only the code on\n"
 	"               lines A to Z\n"
 	"\n"
+	"your own style, from examples:\n"
+	"  --infer      derive the style from the FILEs, texts that are formatted as you like them, and\n"
+	"               print it as a bombus.toml: the options that differ from the Bombus style, with how\n"
+	"               many places in the examples show each, then all the others behind a #, to tweak.\n"
+	"               The first places it cannot explain go to stderr (not with -q). With --json one\n"
+	"               JSON object. Reads no configuration, but honors --dialect and -t.\n"
+	"\n"
+	"configuration: the bombus.toml or .bombus.toml nearest to FILE, in its directory or one above\n"
+	"(for stdin: the current directory):\n"
+	"  --config FILE         use this file, search for none\n"
+	"  --no-config           use no configuration file\n"
+	"  --config-root DIR     the search and extends never leave DIR\n"
+	"  --stdin-filepath PATH the path stdin's text is searched for and matched by (--name is what\n"
+	"                        its findings carry)\n"
+	"  --set KEY=VALUE       an option, over the file (repeat it for more): --set keyword-case=upper\n"
+	"  --default KEY=VALUE   an option, under the file (for an editor's own settings)\n"
+	"  --editorconfig        also read indent_style, indent_size, tab_width, end_of_line,\n"
+	"                        insert_final_newline and max_line_length (as lint.long-limit) of\n"
+	"                        .editorconfig, under the file; a value Bombus has no equal for is left out\n"
+	"  --print-config [FILE] the options for FILE as a bombus.toml, each with where it comes from;\n"
+	"                        with --json one JSON object\n"
+	"  --config-check        check the configuration of each FILE (or of the current directory)\n"
+	"  --list-options        every option with its values and default; with --json an array\n"
+	"  --list-rules          every rule a finding can name; with --json an array\n"
+	"  --explain NAME        a rule or an option\n"
+	"\n"
+	"bombus.toml is TOML; an option's key is that of --list-options, as indent.width = 2 or width = 2\n"
+	"under [indent]. Next to the options:\n"
+	"  version = 1           the version of the file's format\n"
+	"  dialect, template, tab-width   as the flags: \"pg\", true, 8\n"
+	"  extends = \"../bombus.toml\"     the options of another file hold where this one says nothing\n"
+	"  root = true           nothing above this directory is looked at\n"
+	"  editorconfig = true   as --editorconfig\n"
+	"  [[overrides]]         options for some files; later ones win:\n"
+	"  files = [\"old/**\", \"*.tpl.sql\"]  * and ? stay in a directory, ** does not; a pattern without\n"
+	"                        a slash is for the name in any directory, one with a slash is relative\n"
+	"                        to the bombus.toml\n"
+	"What wins, highest first: --set and the flags; the file (its overrides over its own keys, those\n"
+	"over what it extends); .editorconfig; --default; the Bombus style. A mistake in the file is told\n"
+	"as FILE:LINE:COLUMN: config: MESSAGE, with exit 2 and nothing formatted. A lint rule whose\n"
+	"severity is set to error is reported without --lint too, and makes --check exit 1.\n"
+	"\n"
 	"Markdown: when the text has fence lines (```), only the SQL inside ```sql, ```tsql,\n"
 	"```t-sql, ```mssql and untagged ``` blocks is formatted or checked; the rest stays.\n"
 	"\n"
@@ -68,16 +115,20 @@ static const char usage_text[] =
 	"of rule \"format\" that says why.\n"
 	"\n"
 	"exit: 0 done (formatted, or in the style with --check); 1 --check found something\n"
-	"not in the style, or a statement was kept as written; 2 usage or file error.\n"
+	"not in the style, or a statement was kept as written; 2 usage, configuration or file error.\n"
 	"\n"
 	"examples:\n"
 	"  bombus proc.sql > proc.formatted.sql\n"
 	"  bombus -w *.sql\n"
 	"  bombus --check --lint proc.sql\n"
+	"  bombus --infer good1.sql good2.sql > bombus.toml\n"
+	"  bombus --set keyword-case=upper --set indent.width=2 proc.sql\n"
 	"  cat template.sql | bombus -t - \n";
 
 static int too_big;
 static const char **g_files;
+static Cfg *g_cfg;
+static CfgOptions *g_options;
 static char *read_all(FILE *f, size_t *n, size_t max)
 {
 	size_t cap = 1 << 16, len = 0;
@@ -113,30 +164,20 @@ static int put(Buf *o, const char *s, size_t n)
 	return 0;
 }
 
+/* --infer: the SQL of the examples (a Markdown text has one per block), each a copy */
+typedef struct { const char *name; char *src; size_t n, line0, base; } Example;
+typedef struct { Example *e; size_t n, cap; } Examples;
+
 typedef struct {
-	BmOptions opt;          /* flags, dialect, --today */
+	BmOptions opt;          /* the options of the text at hand */
+	int sev[BM_RULE_COUNT], preset_sev[BM_RULE_COUNT];   /* under them, and in the Bombus style */
+	Examples *examples;     /* --infer: collect the texts here, do nothing with them */
 	int check, lint, lint_error, json, sarif, quiet, status, range;
 	size_t ra, rz;          /* --range: bytes */
 	size_t la, lz;          /* --lines: from, to (1-based, inclusive); 0 = not given */
 	size_t base;            /* the offset of the piece being checked in its file (Markdown) */
 	const char *name;
 } Run;
-
-/* a JSON string: the quotes, and the escapes the text needs */
-static void json_string(FILE *o, const char *s)
-{
-	fputc('"', o);
-	for (; *s; s++) {
-		unsigned char c = (unsigned char)*s;
-		if (c == '"' || c == '\\') fprintf(o, "\\%c", c);
-		else if (c == '\n') fputs("\\n", o);
-		else if (c == '\t') fputs("\\t", o);
-		else if (c == '\r') fputs("\\r", o);
-		else if (c < 0x20) fprintf(o, "\\u%04x", c);
-		else fputc(c, o);
-	}
-	fputc('"', o);
-}
 
 /* --sarif: the results of every file, collected as JSON text, written as one document at the end */
 static Buf g_sarif;
@@ -175,11 +216,17 @@ static void suri(const char *s)
 	sput("\"");
 }
 static const char *sarif_level(int rule) { return bm_rule_is_lint(rule) ? "note" : rule < BM_WHITESPACE ? "error" : "warning"; }
-static void sarif_result(const char *name, size_t line, size_t col, const BmFinding *f)
+/* the level of a finding: a severity the configuration changed counts */
+static const char *finding_level(const Run *r, int rule)
+{
+	static const char *const levels[] = { "none", "note", "warning", "error" };
+	return r->sev[rule] == r->preset_sev[rule] ? sarif_level(rule) : levels[(r->sev[rule] - 1) & 3];
+}
+static void sarif_result(const Run *r, size_t line, size_t col, const BmFinding *f)
 {
 	char t[160];
 	sput(g_sarif_n++ ? ",\n" : "\n");
-	snprintf(t, sizeof t, "{\"ruleId\":\"%s\",\"level\":\"%s\",\"message\":{\"text\":", bm_rule_name(f->rule), sarif_level(f->rule));
+	snprintf(t, sizeof t, "{\"ruleId\":\"%s\",\"level\":\"%s\",\"message\":{\"text\":", bm_rule_name(f->rule), finding_level(r, f->rule));
 	sput(t);
 	size_t cap = strlen(f->msg) + (f->fix ? strlen(f->fix) : 0) + 96;
 	char *m = malloc(cap);
@@ -191,7 +238,7 @@ static void sarif_result(const char *name, size_t line, size_t col, const BmFind
 	sjson(m);
 	free(m);
 	sput("},\"locations\":[{\"physicalLocation\":{\"artifactLocation\":{\"uri\":");
-	suri(name);
+	suri(r->name);
 	snprintf(t, sizeof t, "},\"region\":{\"startLine\":%zu,\"startColumn\":%zu}}}]}", line, col);
 	sput(t);
 }
@@ -212,24 +259,31 @@ static int sarif_write(void)
 	return fflush(stdout) == 0 ? 0 : -1;
 }
 
+/* the column of byte at, and its line (counted from line0) in *line; *pos, *line, *lstart as in print_finding */
+static size_t column(const char *b, size_t line0, size_t base, size_t at, size_t *pos, size_t *line, size_t *lstart)
+{
+	if (at < *pos || *pos == 0) *pos = 0, *line = line0, *lstart = 0;
+	for (; *pos < at; ++*pos) if (b[*pos] == '\n') ++*line, *lstart = *pos + 1;
+	size_t col = 1;
+	size_t j0 = *lstart == 0 && base == 0 && at >= 3 && !memcmp(b, "\xEF\xBB\xBF", 3) ? 3 : *lstart;   /* a byte order mark is no column */
+	for (size_t j = j0; j < at; j++) col += ((unsigned char)b[j] & 0xC0) != 0x80;
+	return col;
+}
+
 /* path:line:col: rule: message, the line counted from line0 (a piece of a
    larger text); *pos, *line, *lstart carry the scan between findings in
    text order. With --json one JSON object per line instead */
 static void print_finding(const Run *r, const char *b, size_t line0, const BmFinding *f, size_t *pos, size_t *line, size_t *lstart)
 {
 	const char *name = r->name;
-	if (f->at < *pos || *pos == 0) *pos = 0, *line = line0, *lstart = 0;
-	for (; *pos < f->at; ++*pos) if (b[*pos] == '\n') ++*line, *lstart = *pos + 1;
-	size_t col = 1;
-	size_t j0 = *lstart == 0 && r->base == 0 && f->at >= 3 && !memcmp(b, "\xEF\xBB\xBF", 3) ? 3 : *lstart;   /* a byte order mark is no column */
-	for (size_t j = j0; j < f->at; j++) col += ((unsigned char)b[j] & 0xC0) != 0x80;
-	if (r->sarif) { sarif_result(name, *line, col, f); return; }
+	size_t col = column(b, line0, r->base, f->at, pos, line, lstart);
+	if (r->sarif) { sarif_result(r, *line, col, f); return; }
 	if (r->json) {
 		fputs("{\"file\":", stderr);
 		json_string(stderr, name);
 		fprintf(stderr, ",\"line\":%zu,\"column\":%zu", *line, col);
 		if (r->check) fprintf(stderr, ",\"offset\":%zu", r->base + f->at);
-		fprintf(stderr, ",\"rule\":\"%s\",\"lint\":%s,\"message\":", bm_rule_name(f->rule), bm_rule_is_lint(f->rule) ? "true" : "false");
+		fprintf(stderr, ",\"rule\":\"%s\",\"lint\":%s,\"severity\":\"%s\",\"message\":", bm_rule_name(f->rule), bm_rule_is_lint(f->rule) ? "true" : "false", cfg_severity_name(r->sev[f->rule]));
 		json_string(stderr, f->msg);
 		if (f->fix) { fputs(",\"fix\":", stderr); json_string(stderr, f->fix); }
 		if (f->rule == BM_INDENT && f->want >= 0) fprintf(stderr, ",\"have\":%d,\"want\":%d", f->have, f->want);
@@ -244,8 +298,8 @@ static void print_finding(const Run *r, const char *b, size_t line0, const BmFin
 	fputc('\n', stderr);
 }
 
-/* the findings worth showing: problems always, lint with --lint */
-static int shown(const BmFinding *f, int lint) { return lint || !bm_rule_is_lint(f->rule); }
+/* the findings worth showing: problems always, lint with --lint or when its severity is error */
+static int shown(const Run *r, const BmFinding *f) { return r->lint || !bm_rule_is_lint(f->rule) || r->sev[f->rule] == BMS_ERROR; }
 
 /* writes s to path through a temporary file next to it: the file is replaced only by a complete,
    flushed copy; a symbolic link is written through (POSIX), the permissions are kept, and a file
@@ -265,6 +319,10 @@ static int write_file(const char *path, const char *s, size_t n)
 	char *tmp = malloc(pl + 48);
 	if (!tmp) { free(real); return -1; }
 	int fd = -1;
+#ifdef _WIN32
+	wchar_t *wtmp = NULL, *wpath = path_wide(path);
+	if (!wpath) { free(tmp); return -1; }
+#endif
 	for (int tries = 0; tries < 100 && fd < 0; tries++) {
 #ifdef _WIN32
 		unsigned pid = (unsigned)GetCurrentProcessId();
@@ -273,13 +331,23 @@ static int write_file(const char *path, const char *s, size_t n)
 #endif
 		snprintf(tmp, pl + 48, "%s.bombus-%u-%u.tmp", path, pid, seq++);
 #ifdef _WIN32
-		fd = _open(tmp, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+		free(wtmp);
+		if (!(wtmp = path_wide(tmp))) break;
+		fd = _wopen(wtmp, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
 #else
 		fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, have_st ? (st.st_mode & 0777) : 0666);
 #endif
 		if (fd < 0 && errno != EEXIST) break;
 	}
-	if (fd < 0) { free(tmp); free(real); return -1; }
+	if (fd < 0) {
+		int e = errno;
+#ifdef _WIN32
+		free(wtmp), free(wpath);
+#endif
+		free(tmp), free(real);
+		errno = e;
+		return -1;
+	}
 	int ok = 1;
 	for (size_t at = 0; ok && at < n; ) {
 #ifdef _WIN32
@@ -292,7 +360,7 @@ static int write_file(const char *path, const char *s, size_t n)
 #ifdef _WIN32
 	ok = ok && _commit(fd) == 0;
 	ok = (_close(fd) == 0) && ok;
-	ok = ok && MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+	ok = ok && MoveFileExW(wtmp, wpath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 #else
 	if (ok && have_st) (void)fchmod(fd, st.st_mode & 07777);
 	ok = ok && fsync(fd) == 0;
@@ -300,7 +368,12 @@ static int write_file(const char *path, const char *s, size_t n)
 	ok = ok && rename(tmp, path) == 0;
 #endif
 	int e = errno;
+#ifdef _WIN32
+	if (!ok) _wremove(wtmp);
+	free(wtmp), free(wpath);
+#else
 	if (!ok) remove(tmp);
+#endif
 	free(tmp);
 	free(real);
 	errno = e;
@@ -315,17 +388,35 @@ static size_t lines_in(const char *s, size_t n)
 	return k;
 }
 
+static int add_example(const Run *r, const char *src, size_t n, size_t line0)
+{
+	Examples *x = r->examples;
+	if (x->n == x->cap) {
+		size_t cap = x->cap ? x->cap * 2 : 16;
+		Example *e = realloc(x->e, cap * sizeof *e);
+		if (!e) return -1;
+		x->e = e, x->cap = cap;
+	}
+	char *s = malloc(n + 1);
+	if (!s) return -1;
+	if (n) memcpy(s, src, n);
+	s[n] = 0;
+	x->e[x->n++] = (Example){ r->name, s, n, line0, r->base };
+	return 0;
+}
+
 /* formats (into out) or checks one piece of SQL; line0: its first line's
    number in the whole text (the output's when formatting); -1 out of memory */
 static int piece(Run *r, const char *src, size_t n, size_t line0, Buf *out)
 {
 	BmFinding *fs;
 	size_t nf, pos = 0, line = line0, lstart = 0;
+	if (r->examples) return add_example(r, src, n, line0);
 	if (r->check) {
 		if (bm_check(src, n, &r->opt, &fs, &nf, NULL) < 0) return -1;
 		for (size_t k = 0; k < nf; k++) {
-			if ((!bm_rule_is_lint(fs[k].rule) || (r->lint_error && shown(&fs[k], 1))) && r->status < 1) r->status = 1;
-			if (!r->quiet && shown(&fs[k], r->lint)) print_finding(r, src, line0, &fs[k], &pos, &line, &lstart);
+			if ((!bm_rule_is_lint(fs[k].rule) || r->lint_error || r->sev[fs[k].rule] == BMS_ERROR) && r->status < 1) r->status = 1;
+			if (!r->quiet && shown(r, &fs[k])) print_finding(r, src, line0, &fs[k], &pos, &line, &lstart);
 		}
 	} else {
 		char *o;
@@ -341,7 +432,7 @@ static int piece(Run *r, const char *src, size_t n, size_t line0, Buf *out)
 			/* kept as written: unparsed, unclosed, or the formatter gave up; with a range only those inside it count
 			   (the formatter's findings are in the output: by the edit; the parse problems below: by the input) */
 			if (fs[k].rule < BM_WHITESPACE && r->status < 1 && (!r->range || (fs[k].rule == BM_FORMAT && fs[k].at >= oa && fs[k].at <= oz))) r->status = 1;
-			if (!r->quiet && !r->range && shown(&fs[k], r->lint)) print_finding(r, o, line0, &fs[k], &pos, &line, &lstart);
+			if (!r->quiet && !r->range && shown(r, &fs[k])) print_finding(r, o, line0, &fs[k], &pos, &line, &lstart);
 		}
 		if (r->range && !bad && r->status < 1) {   /* a statement in the range that does not parse */
 			BmFinding *cs;
@@ -434,6 +525,79 @@ static int has_fence(const char *s, size_t n)
 	return 0;
 }
 
+/* the options of the text that comes next */
+static void use_options(Run *r, const CfgOptions *o)
+{
+	r->opt = cfg_options(o);
+	for (int k = 1; k < BM_RULE_COUNT; k++) r->sev[k] = bm_rule_severity(&r->opt, k);
+}
+
+/* --infer: the style of the examples on stdout, then what it leaves unexplained on stderr */
+static int infer(Run *r, CfgOptions *o, const Examples *x, size_t nfiles)
+{
+	enum { LEFT = 50, SHOWN = 10 };
+	CfgPlace left[LEFT];
+	BmInferStats stats;
+	size_t nleft = 0, count = bm_option_count();
+	BmText *t = malloc((x->n + 1) * sizeof *t);
+	BmShown *sh = malloc(count * sizeof *sh);
+	if (!t || !sh) { free(t), free(sh); return BM_ENOMEM; }
+	for (size_t i = 0; i < x->n; i++) t[i] = (BmText){ x->e[i].src, x->e[i].n };
+	o->opt.tab_width = 0;   /* that is in the style, when it matters */
+	int e = bm_infer(t, x->n, &o->opt, &o->style, sh, &stats);
+	free(t);
+	if (e || !stats.tokens) { free(sh); return e ? e : 1; }
+	/* statements that do not parse show nothing: said whatever -q is, for the style then comes from the rest alone */
+	if (stats.skipped) {
+		size_t all = 0, failed = 0;
+		for (size_t i = 0; i < x->n; i++) {
+			BmStats ps;
+			if (bm_parse_stats(x->e[i].src, x->e[i].n, &o->opt, &ps, NULL, NULL) == 0) all += ps.statements, failed += ps.failed;
+		}
+		fprintf(stderr, "bombus: %zu of the %zu statements in the examples %s not parse and show nothing; is --dialect right?\n", failed, all, all == 1 ? "does" : "do");
+		if (failed >= all) { free(sh); return 2; }
+	}
+	use_options(r, o);
+	size_t wrong = 0, lines = 0;   /* the lines with a place no option explains, of all */
+	for (int say = 0; say < 1 + (!r->json && !r->quiet); say++) {   /* collect them; then, the style printed, show the first */
+		size_t k = 0;
+		for (size_t i = 0; i < x->n && !e; i++) {
+			const Example *ex = &x->e[i];
+			BmFinding *fs;
+			size_t nf, pos = 0, line = ex->line0, lstart = 0;
+			if ((e = bm_check(ex->src, ex->n, &r->opt, &fs, &nf, NULL)) != 0) break;
+			r->name = ex->name, r->base = ex->base;
+			if (!say) {
+				size_t upto = 0;   /* the start of the line after the last one counted */
+				lines += lines_in(ex->src, ex->n) + (ex->n && ex->src[ex->n - 1] != '\n');
+				for (size_t j = 0; j < nf; j++) {
+					if (fs[j].rule < BM_WHITESPACE || bm_rule_is_lint(fs[j].rule) || (upto && fs[j].at < upto)) continue;
+					wrong++;
+					const char *nl = memchr(ex->src + fs[j].at, '\n', ex->n - fs[j].at);
+					upto = nl ? (size_t)(nl - ex->src) + 1 : ex->n + 1;
+				}
+			}
+			for (size_t j = 0; j < nf && k < LEFT; j++) {
+				if (fs[j].rule < BM_WHITESPACE || bm_rule_is_lint(fs[j].rule)) continue;
+				if (say) { if (k < SHOWN) print_finding(r, ex->src, ex->line0, &fs[j], &pos, &line, &lstart); }
+				else {
+					size_t col = column(ex->src, ex->line0, ex->base, fs[j].at, &pos, &line, &lstart);
+					left[nleft++] = (CfgPlace){ ex->name, line, col, fs[j].rule, fs[j].msg };
+				}
+				k++;
+			}
+			bm_free_findings(NULL, fs);
+		}
+		if (e || say) break;
+		cfg_print_inferred(o, sh, &stats, nfiles, left, nleft, wrong, lines, r->json);
+		fflush(stdout);
+		if (!r->json && !r->quiet && stats.findings)
+			fprintf(stderr, "bombus: %zu place%s in the examples, on %zu of the %zu lines, that no option explains (the Bombus style: %zu); bombus will change them%s\n", stats.findings, stats.findings == 1 ? "" : "s", wrong, lines, stats.preset_findings, stats.findings > SHOWN ? "; the first of them:" : ":");
+	}
+	free(sh);
+	return e;
+}
+
 static int cli(int argc, char **argv)
 {
 #ifdef _WIN32
@@ -448,17 +612,22 @@ static int cli(int argc, char **argv)
 	const char **files = calloc((size_t)argc + 1, sizeof *files);
 	if (!files) return 2;
 	g_files = files;
+	Cfg *cfg = g_cfg = cfg_new();
+	const char *config = NULL, *stdin_path = NULL, *explain = NULL;
+	int no_config = 0, print_config = 0, config_check = 0, list_options = 0, list_rules = 0, infers = 0;
 	int options = 1;   /* up to `--`: after it every argument is a file */
 	for (int i = 1; i < argc; i++) {
 		const char *a = argv[i];
 		if (options && !strcmp(a, "--")) { options = 0; continue; }
 		if (options && i + 1 >= argc && (!strcmp(a, "--dialect") || !strcmp(a, "--name") || !strcmp(a, "--range") || !strcmp(a, "--lines")
-		                                  || !strcmp(a, "--max-bytes") || !strcmp(a, "--today") || !strcmp(a, "--tab-width") || !strcmp(a, "--max-nesting"))) {
+		                                  || !strcmp(a, "--max-bytes") || !strcmp(a, "--today") || !strcmp(a, "--tab-width") || !strcmp(a, "--max-nesting")
+		                                  || !strcmp(a, "--config") || !strcmp(a, "--config-root") || !strcmp(a, "--stdin-filepath")
+		                                  || !strcmp(a, "--set") || !strcmp(a, "--default") || !strcmp(a, "--explain"))) {
 			fprintf(stderr, "bombus: %s needs a value\n", a);
 			return 2;
 		}
 		if (!options) { files[nfiles++] = a; continue; }
-		if (!strcmp(a, "-t") || !strcmp(a, "--template")) r.opt.flags |= BM_TEMPLATE;
+		if (!strcmp(a, "-t") || !strcmp(a, "--template")) { if (cfg_flag(cfg, a, "template", "true")) return 2; }
 		else if (!strcmp(a, "-w")) in_place = 1;
 		else if (!strcmp(a, "--check")) r.check = 1;
 		else if (!strcmp(a, "--lint")) r.lint = 1;
@@ -469,10 +638,10 @@ static int cli(int argc, char **argv)
 		else if (!strcmp(a, "-q")) r.quiet = 1;
 		else if (!strcmp(a, "--dialect") && i + 1 < argc) {
 			const char *d = argv[++i];
-			r.opt.dialect = BM_TSQL;
-			if (!strcmp(d, "db2")) r.opt.dialect = BM_DB2;
-			else if (!strcmp(d, "pg") || !strcmp(d, "postgresql")) r.opt.dialect = BM_PG;
-			else if (strcmp(d, "tsql") && strcmp(d, "t-sql") && strcmp(d, "mssql")) { fprintf(stderr, "bombus: --dialect is tsql, db2 or pg\n"); return 2; }
+			if (!strcmp(d, "postgresql")) d = "pg";
+			else if (!strcmp(d, "t-sql") || !strcmp(d, "mssql")) d = "tsql";
+			if (strcmp(d, "db2") && strcmp(d, "pg") && strcmp(d, "tsql")) { fprintf(stderr, "bombus: --dialect is tsql, db2 or pg\n"); return 2; }
+			if (cfg_flag(cfg, "--dialect", "dialect", d)) return 2;
 		}
 		else if (!strcmp(a, "--today") && i + 1 < argc) {
 			char *e;
@@ -489,8 +658,24 @@ static int cli(int argc, char **argv)
 			char *e;
 			unsigned long v = strtoul(argv[++i], &e, 10);
 			if (*e || v < 1 || v > (tw ? 16UL : 5000UL)) { fprintf(stderr, "bombus: %s wants a number from 1 to %d\n", a, tw ? 16 : 5000); return 2; }
-			if (tw) r.opt.tab_width = (unsigned)v; else r.opt.max_nesting = (unsigned)v;
+			char w[8];
+			snprintf(w, sizeof w, "%lu", v);
+			if (tw && cfg_flag(cfg, "--tab-width", "tab-width", w)) return 2;
+			if (!tw) r.opt.max_nesting = (unsigned)v;
 		}
+		else if (!strcmp(a, "--config")) config = argv[++i];
+		else if (!strcmp(a, "--no-config")) no_config = 1;
+		else if (!strcmp(a, "--config-root")) { if (cfg_use_root(cfg, argv[++i])) return 2; }
+		else if (!strcmp(a, "--stdin-filepath")) stdin_path = argv[++i];
+		else if (!strcmp(a, "--set")) { if (cfg_assign(cfg, CFG_FLAG, a, argv[++i])) return 2; }
+		else if (!strcmp(a, "--default")) { if (cfg_assign(cfg, CFG_DEFAULT, a, argv[++i])) return 2; }
+		else if (!strcmp(a, "--editorconfig")) cfg_use_editorconfig(cfg);
+		else if (!strcmp(a, "--print-config")) print_config = 1;
+		else if (!strcmp(a, "--config-check")) config_check = 1;
+		else if (!strcmp(a, "--list-options")) list_options = 1;
+		else if (!strcmp(a, "--list-rules")) list_rules = 1;
+		else if (!strcmp(a, "--explain")) explain = argv[++i];
+		else if (!strcmp(a, "--infer")) infers = 1;
 		else if (!strcmp(a, "--name") && i + 1 < argc) stdin_name = argv[++i];
 		else if (!strcmp(a, "--range") && i + 1 < argc) {
 			char *e;
@@ -510,22 +695,46 @@ static int cli(int argc, char **argv)
 		else if (a[0] == '-' && a[1]) { fprintf(stderr, "bombus: unknown option %s (bombus --help lists the options)\n", a); return 2; }
 		else files[nfiles++] = a;
 	}
+	int reports = print_config + config_check + list_options + list_rules + infers + (explain != NULL);
+	if (reports > 1) { fprintf(stderr, "bombus: one of --infer, --print-config, --config-check, --explain, --list-options and --list-rules at a time\n"); return 2; }
+	if (reports && (in_place || r.check || r.range || r.la || r.sarif)) { fprintf(stderr, "bombus: -w, --check, --sarif, --range and --lines are for formatting and checking, not for a report\n"); return 2; }
+	if (config && no_config) { fprintf(stderr, "bombus: --config and --no-config do not go together\n"); return 2; }
+	if (config || no_config) cfg_use_file(cfg, config);
+	if (explain) return cfg_explain(explain) ? 2 : 0;
+	if (list_options || list_rules) { if (list_options) cfg_list_options(r.json); else cfg_list_rules(r.json); return 0; }
+	if (print_config && nfiles > 1) { fprintf(stderr, "bombus: --print-config is for one FILE\n"); return 2; }
 	if (!nfiles) files[nfiles++] = "-";
 	if (r.la && r.range) { fprintf(stderr, "bombus: --range and --lines do not go together\n"); return 2; }
 	if (r.la) r.range = 1;
 	if (r.range && (r.check || nfiles > 1)) { fprintf(stderr, "bombus: --range and --lines format one text, without --check\n"); return 2; }
 	if (r.sarif && (!r.check || r.json)) { fprintf(stderr, "bombus: --sarif goes with --check, and not with --json\n"); return 2; }
 	if (in_place && r.check) { fprintf(stderr, "bombus: -w and --check do not go together\n"); return 2; }
-	if (!in_place && !r.check && nfiles > 1) { fprintf(stderr, "bombus: several files: use -w to write each back, or --check\n"); return 2; }
+	if (!in_place && !r.check && !reports && nfiles > 1) { fprintf(stderr, "bombus: several files: use -w to write each back, or --check\n"); return 2; }
+	/* the options of every text first: a mistake in a configuration, and nothing is formatted */
+	CfgOptions *resolved = g_options = calloc((size_t)nfiles, sizeof *resolved);
+	if (!resolved) { fprintf(stderr, "bombus: out of memory\n"); return 2; }
 	int status = 0;
 	for (int i = 0; i < nfiles; i++) {
+		const char *path = strcmp(files[i], "-") ? files[i] : stdin_path;
+		if (config_check) { if (cfg_check(cfg, path, &r.opt, path ? path : ".", r.quiet)) status = 2; }
+		else if (infers ? cfg_flags_only(cfg, &r.opt, &resolved[i]) : cfg_resolve(cfg, path, &r.opt, &resolved[i])) return 2;
+		if (print_config) { cfg_print(cfg, &resolved[i], path, r.json); return 0; }
+	}
+	if (config_check) return status;
+	Examples examples = { 0 };
+	if (infers) r.examples = &examples, r.check = 1;
+	for (int i = 0; i < nfiles; i++) {
 		const char *path = files[i];
+		use_options(&r, &resolved[i]);
+		BmOptions preset = BM_OPTIONS_INIT;
+		preset.dialect = r.opt.dialect;
+		for (int k = 1; k < BM_RULE_COUNT; k++) r.preset_sev[k] = bm_rule_severity(&preset, k);
 		int from_stdin = !strcmp(path, "-");
 		if (from_stdin && in_place) { fprintf(stderr, "bombus: -w needs a FILE, not stdin\n"); status = 2; continue; }
 		r.name = from_stdin ? stdin_name : path;
-		FILE *f = from_stdin ? stdin : fopen(path, "rb");
+		FILE *f = from_stdin ? stdin : path_open(path);
 		if (!f) { perror(path); status = 2; continue; }
-		size_t n;
+		size_t n = 0;
 		too_big = 0;
 		char *src = read_all(f, &n, maxbytes);
 		if (!from_stdin) fclose(f);
@@ -555,6 +764,13 @@ static int cli(int argc, char **argv)
 		free(out.b);
 		free(src);
 	}
+	if (infers) {
+		static const char *const why[] = { "", "out of memory", "the options are not valid", "the examples are 4 GiB or more" };
+		int e = status ? 0 : infer(&r, &resolved[0], &examples, (size_t)nfiles);   /* a file that could not be read: no half of a style */
+		if (e) fprintf(stderr, "bombus: --infer: %s\n", e > 0 ? "the examples hold no SQL" : e >= -3 ? why[-e] : "failed"), status = 2;
+		for (size_t k = 0; k < examples.n; k++) free(examples.e[k].src);
+		free(examples.e);
+	}
 	if (r.sarif) {
 		if (g_sarif_oom) { fprintf(stderr, "bombus: out of memory\n"); return 2; }
 		if (sarif_write()) { fprintf(stderr, "bombus: cannot write the result\n"); return 2; }
@@ -562,10 +778,37 @@ static int cli(int argc, char **argv)
 	return status;
 }
 
+#ifdef _WIN32
+/* the arguments in UTF-8 (path_wide), with * and ? expanded or not as the C library's own start does; they live as long
+   as the process.  NULL: out of memory */
+extern int _dowildcard;
+typedef struct { int newmode; } StartInfo;   /* the C library has these two without a header */
+int __cdecl __wgetmainargs(int *argc, wchar_t ***argv, wchar_t ***env, int wildcards, StartInfo *info);
+static char **arguments(int *argc)
+{
+	wchar_t **w, **env;
+	StartInfo si = { 0 };
+	if (__wgetmainargs(argc, &w, &env, _dowildcard, &si)) return NULL;
+	char **a = calloc((size_t)*argc + 1, sizeof *a);
+	for (int i = 0; a && i < *argc; i++) {
+		int n = WideCharToMultiByte(CP_UTF8, 0, w[i], -1, NULL, 0, NULL, NULL);
+		if (n <= 0 || !(a[i] = malloc((size_t)n))) return NULL;
+		WideCharToMultiByte(CP_UTF8, 0, w[i], -1, a[i], n, NULL, NULL);
+	}
+	return a;
+}
+#endif
+
 int main(int argc, char **argv)
 {
+#ifdef _WIN32
+	argv = arguments(&argc);
+	if (!argv) { fputs("bombus: out of memory\n", stderr); return 2; }
+#endif
 	int r = cli(argc, argv);
 	free(g_files);   /* every return of cli: no leak */
+	free(g_options);
+	cfg_free(g_cfg);
 	free(g_sarif.b);
 	return r;
 }

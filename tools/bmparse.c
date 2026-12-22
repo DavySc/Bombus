@@ -10,7 +10,8 @@
                                      formats each path in LIST, writes each changed
                                      text to DIR (by its file name), prints totals and
                                      the reasons texts were kept as written
-   -t: the texts are code-generator templates (OPT_TEMPLATE); --db2, --pg first: the dialect */
+   -t: the texts are code-generator templates (OPT_TEMPLATE); --db2, --pg: the dialect; --set KEY=VALUE[,..]: the
+   style.  They come first, in any order */
 #include <stdio.h>
 #ifdef _WIN32
 #include <fcntl.h>
@@ -18,20 +19,9 @@
 #endif
 #include <stdlib.h>
 #include <string.h>
-#include "bombus.h"
+#include "opts.h"
 
-/* options from the bit flags this program takes on its command line (1 template, 0x10 Db2, 0x20 PostgreSQL, 0x100 unverified) */
-enum { OPT_TEMPLATE = 1, OPT_DIALECT = 0x30, OPT_DB2 = 0x10, OPT_PG = 0x20, OPT_UNVERIFIED = 0x100 };
-static const BmOptions *OPT(unsigned bits)
-{
-	static BmOptions ring[16];
-	static unsigned next;
-	BmOptions *o = &ring[next++ & 15];
-	*o = (BmOptions)BM_OPTIONS_INIT;
-	o->flags = (bits & OPT_TEMPLATE ? BM_TEMPLATE : 0) | (bits & OPT_UNVERIFIED ? BM_UNVERIFIED : 0);
-	o->dialect = (bits & OPT_DIALECT) == OPT_DB2 ? BM_DB2 : (bits & OPT_DIALECT) == OPT_PG ? BM_PG : (bits & OPT_DIALECT) == 0 ? BM_TSQL : -1;
-	return o;
-}
+enum { OPT_TEMPLATE = BM_OPT_TEMPLATE, OPT_DB2 = BM_OPT_DB2, OPT_PG = BM_OPT_PG, OPT_UNVERIFIED = BM_OPT_UNVERIFIED };
 
 static char *slurp(const char *path, size_t *n)
 {
@@ -214,10 +204,14 @@ int main(int argc, char **argv)
 #ifdef _WIN32
 	_setmode(_fileno(stdout), _O_BINARY);   /* --format writes the text's own line breaks */
 #endif
-	if (argc > 1 && !strcmp(argv[1], "--db2")) opts |= OPT_DB2, argc--, argv++;
-	if (argc > 1 && !strcmp(argv[1], "--pg")) opts |= OPT_PG, argc--, argv++;
-	if (argc > 1 && !strcmp(argv[1], "-t")) opts |= OPT_TEMPLATE, argc--, argv++;
-	if (argc > 1 && !strcmp(argv[1], "-u")) opts |= OPT_UNVERIFIED, argc--, argv++;   /* debugging: no verification */
+	for (; argc > 1; argc--, argv++) {
+		if (!strcmp(argv[1], "--db2")) opts |= OPT_DB2;
+		else if (!strcmp(argv[1], "--pg")) opts |= OPT_PG;
+		else if (!strcmp(argv[1], "-t")) opts |= OPT_TEMPLATE;
+		else if (!strcmp(argv[1], "-u")) opts |= OPT_UNVERIFIED;   /* debugging: no verification */
+		else if (!strcmp(argv[1], "--set") && argc > 2) { if (opts_set(argv[2])) return 2; argc--, argv++; }
+		else break;
+	}
 	if (argc == 3 && !strcmp(argv[1], "--tree")) {
 		size_t n;
 		char *b = slurp(argv[2], &n);

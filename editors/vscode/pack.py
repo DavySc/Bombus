@@ -10,6 +10,9 @@ here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.normpath(os.path.join(here, '..', '..'))
 pkg = json.load(open(os.path.join(here, 'package.json'), encoding='utf-8'))
 files = ['package.json', 'extension.js', 'README.md']
+page = os.path.join(root, 'build', 'playground.html')   # built by build.sh (editors/web/playground.mjs)
+if not os.path.isfile(page):
+    sys.exit('pack.py: no build/playground.html: run build.sh with zig and node there')
 dist = os.path.join(root, 'build', 'dist')
 binaries = []
 no_binaries = '--no-binaries' in sys.argv   # a package without them runs bombus from PATH or bombus.path
@@ -45,7 +48,7 @@ manifest = f'''<?xml version="1.0" encoding="utf-8"?>
 overrides = ''.join(f'<Override PartName="/{inside}" ContentType="application/octet-stream" />'
                     for _, inside in binaries if not inside.endswith('.exe'))
 types = f'''<?xml version="1.0" encoding="utf-8"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension=".json" ContentType="application/json" /><Default Extension=".js" ContentType="application/javascript" /><Default Extension=".md" ContentType="text/markdown" /><Default Extension=".vsixmanifest" ContentType="text/xml" /><Default Extension=".exe" ContentType="application/octet-stream" />{overrides}</Types>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension=".json" ContentType="application/json" /><Default Extension=".js" ContentType="application/javascript" /><Default Extension=".md" ContentType="text/markdown" /><Default Extension=".html" ContentType="text/html" /><Default Extension=".vsixmanifest" ContentType="text/xml" /><Default Extension=".exe" ContentType="application/octet-stream" />{overrides}</Types>
 '''
 os.makedirs(os.path.join(root, 'build'), exist_ok=True)
 out = os.path.join(root, 'build', f"{pkg['name']}-{pkg['version']}.vsix")
@@ -54,6 +57,7 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
     z.writestr('[Content_Types].xml', types)
     for f in files:
         z.write(os.path.join(here, f), 'extension/' + f)
+    z.write(page, 'extension/playground.html')
     for f, inside in binaries:
         info = zipfile.ZipInfo(inside, date_time=(2026, 1, 1, 0, 0, 0))
         info.external_attr = 0o100755 << 16   # a regular file, executable on Unix

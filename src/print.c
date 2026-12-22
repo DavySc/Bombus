@@ -48,6 +48,8 @@ typedef struct {
 	int32_t *col;             /* per token: its column in the output */
 	char *o; size_t no, co;   /* the output */
 	const char *eol; size_t eol_n;
+	const char *wrote;        /* the first line break between tokens in the output, NULL: none yet */
+	int in_token;
 	size_t lead;              /* the line breaks before the first token, counted without the 255 limit */
 	int32_t cur;              /* the output's current column */
 	int32_t shift;            /* the kept range being written: how far its lines move */
@@ -113,10 +115,28 @@ static int move(P *p, size_t t)
 	return 1;
 }
 
+/* the break before the item t goes before its comma, blank lines and all */
+static int lead(P *p, size_t t)
+{
+	const Bm *m = p->m;
+	size_t c = prev_sig(m, t);
+	uint8_t n = 0;
+	if (c == SIZE_MAX) return 0;
+	for (size_t k = c + 1; k <= t; k++) if (p->nl[k] > n) n = p->nl[k];
+	if (!join(p, t)) return 0;
+	if (!p->nl[c]) {   /* a comment before the comma may stand on a line of its own: then the comma has its break */
+		size_t q = prev_sig(m, c);
+		for (size_t k = q == SIZE_MAX ? 0 : q + 1; k < c; k++) if (p->nl[k]) return 1;
+		p->nl[c] = n ? n : 1;
+	}
+	return 1;
+}
+
 /* applies the verdicts of one phase until none is left */
 static int settle(P *p, int phase, int *any)
 {
 	*any = 0;
+	int most = p->m->st.max_blank + 1;
 	for (int round = 0; round < 64; round++) {
 		if (evaluate(p)) return -1;
 		int changed = 0;
@@ -125,7 +145,8 @@ static int settle(P *p, int phase, int *any)
 			switch (p->v[i].act) {
 			case V_JOIN: if (phase == 0) changed |= join(p, t); break;
 			case V_MOVE: if (phase == 0) changed |= move(p, t); break;
-			case V_BLANKS: if (phase == 0 && p->nl[t] > 2) p->nl[t] = 2, changed = 1; break;
+			case V_LEAD: if (phase == 0) changed |= lead(p, t); break;
+			case V_BLANKS: if (phase == 0 && p->nl[t] > most) p->nl[t] = (uint8_t)most, changed = 1; break;
 			case V_NO_BLANK: if (phase == 0 && p->nl[t] > 1) p->nl[t] = 1, changed = 1; break;
 			case V_BREAK: if (phase == 1 && !p->nl[t]) p->nl[t] = 1, changed = 1; break;
 			case V_JOIN_CHOICE: if (phase == 1) changed |= join(p, t); break;
@@ -145,14 +166,25 @@ static void put(P *p, const char *s, size_t n)
 	Bm *m = p->m;
 	if (!n) return;
 	if (!GROW(m, p->o, p->no + n, p->co)) return;
+	if (!p->wrote && !p->in_token) {
+		const char *nl = memchr(s, '\n', n);
+		if (nl) p->wrote = nl > s && nl[-1] == '\r' ? "\r\n" : "\n";
+	}
 	memcpy(p->o + p->no, s, n);
 	p->no += n;
-	p->cur = (int32_t)bm_col_after(s, n, (uint32_t)p->cur, m->tab);
+	p->cur = (int32_t)bm_col_after(s, n, (uint32_t)p->cur, m->st.tabw);
 }
 static void spaces(P *p, int32_t n)
 {
 	static const char sp[] = "                                ";
 	while (n > 0) { int32_t k = n < 32 ? n : 32; put(p, sp, (size_t)k); n -= k; }
+}
+/* a line's indentation, as bm_indent_ok checks it */
+static void indent(P *p, int32_t col)
+{
+	int32_t tabs, sp = bm_indent(&p->m->st, col < 0 ? 0 : col, &tabs);
+	for (; tabs > 0; tabs--) put(p, "\t", 1);
+	spaces(p, sp);
 }
 
 /* a line that no relation places (a wrap's continuation, a template-parameter
@@ -224,10 +256,11 @@ static void token(P *p, size_t t)
 		const char *why;
 		if (m->t[t].kind == T_LCOMMENT) while (n && (s[n - 1] == ' ' || s[n - 1] == '\t')) n--;
 		if (bm_case_rule(m, &p->f, t, &why) == BM_CASE) {
+			int to = bm_case_target(m, &p->f, t);
 			char buf[128];
 			for (size_t i = 0; i < n; i += sizeof buf) {
 				size_t k = n - i < sizeof buf ? n - i : sizeof buf;
-				for (size_t j = 0; j < k; j++) buf[j] = s[i + j] >= 'A' && s[i + j] <= 'Z' ? (char)(s[i + j] + 32) : s[i + j];
+				for (size_t j = 0; j < k; j++) buf[j] = bm_recase(s[i + j], to);
 				put(p, buf, k);
 			}
 			return;
@@ -236,6 +269,7 @@ static void token(P *p, size_t t)
 	put(p, s, n);
 }
 
+static int blanks(const char *s, size_t n) { for (size_t i = 0; i < n; i++) if (s[i] != ' ' && s[i] != '\t') return 0; return 1; }
 static void write_text(P *p)
 {
 	Bm *m = p->m;
@@ -250,16 +284,16 @@ static void write_text(P *p)
 		int skip = bm_kept_gap(m, &p->f, t), start = bm_kept_start(m, &p->f, t);
 		size_t ls = gs;   /* the start of t's input line, if the gap has a line break */
 		for (size_t j = ge; j-- > gs; ) if (s[j] == '\n') { ls = j + 1; break; }
-		if (skip && p->f.kept[t] && ls > gs && p->shift) {   /* a line in a kept range: moved with it */
+		if (skip && p->f.kept[t] && ls > gs && (p->shift || (m->st.tabs && blanks(s + ls, ge - ls)))) {   /* a line in a kept range: moved with it (its indentation in the style's tabs even when it does not move) */
 			put(p, s + gs, ls - gs);
-			spaces(p, (int32_t)p->f.col[t] + p->shift < 0 ? 0 : (int32_t)p->f.col[t] + p->shift);
+			indent(p, (int32_t)p->f.col[t] + p->shift);
 		} else if (skip) put(p, s + gs, ge - gs);
 		else if (p->brk[t]) {
 			for (size_t k = 0, nl = t == 0 && p->nl[0] == 255 ? p->lead : p->nl[t]; k < nl; k++) put(p, p->eol, p->eol_n);
 			if (start) {
 				int32_t c = p->rel.kind[t] != REL_NONE ? bm_rel_col(m, &p->rel, p->brk, p->col, t) : (int32_t)p->f.col[t];
-				spaces(p, c < 0 ? 0 : c);
-			} else spaces(p, line_col(p, t));
+				indent(p, c);
+			} else indent(p, line_col(p, t));
 		} else if (p->f.mode[t - 1] == MODE_CHECK || p->f.kept[t - 1]) {   /* also before a generic statement: `if @x = 1 set ...` */
 			int g = bm_want_gap(m, &p->f, p->brk, t - 1, t);
 			if (g < 0) {   /* either: as written, at most one space */
@@ -278,12 +312,19 @@ static void write_text(P *p)
 			size_t q = lf;
 			p->shift = p->col[q] - (int32_t)p->f.col[q];
 		}
+		p->in_token = 1;
 		token(p, t);
+		p->in_token = 0;
 	}
 	/* after the last token: its line breaks, without whitespace */
 	size_t gs = m->nt ? m->t[m->nt - 1].e : bom;
 	if (m->nt && bm_kept_gap(m, &p->f, m->nt)) put(p, s + gs, m->len - gs);
 	else for (size_t j = gs; j < m->len; j++) if (s[j] == '\n') put(p, p->eol, p->eol_n);
+	if (bm_needs_final_eol(m, &p->f)) {
+		/* the line break the result has first: that of a mixed text's first line may have gone with a join */
+		if (!m->eol && p->wrote) p->eol = p->wrote, p->eol_n = strlen(p->eol);
+		put(p, p->eol, p->eol_n);
+	}
 }
 
 /* formats the parsed text in m into *out (allocated through m's allocator).
